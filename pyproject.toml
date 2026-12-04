@@ -7,7 +7,7 @@ name = "freephdlabor-open"
 version = "0.2.0"
 description = "Open-source-only multi-agent autonomous research organisation (fork of freephdlabor)"
 readme = "README.md"
-requires-python = ">=3.11,<3.13"
+requires-python = ">=3.10,<3.13"
 license = { text = "MIT" }
 dependencies = [
     "smolagents[litellm,docker,mcp]>=1.26,<2",

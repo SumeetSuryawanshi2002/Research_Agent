@@ -21,7 +21,7 @@ endpoints:
 roles:
   default:
     endpoint: vllm_main
-    model: Qwen/Qwen3-32B-GPTQ-Int4      # verify exact repo id; V100-16GB -> Qwen/Qwen3-14B-GPTQ-Int4
+    model: Qwen/Qwen3-32B-GPTQ-Int4      # verify exact repo id; must equal VLLM_MAIN_MODEL in docker/compose
     context_length: 32768
     max_tokens: 6144
     temperature: 0.6

@@ -390,6 +390,11 @@ Findings worth keeping
 - Upstream imports pull heavy optional deps at module import (crawl4ai, fasttext, camel, vllm); vllm/fasttext are not
   installable on Windows and are now guarded or unused.
 
+Hardware confirmed 2026-12-04 from the server's `nvidia-smi`: 8× Tesla V100-SXM2-32GB on the compute node; cards 2–3
+busy with other jobs, cards 4–7 free (128 GB). Compose/profiles/docs now default to GPUs 4–7 (vLLM TP=2 on 4,5; vision
+on 6; Ollama on 7 or 4–7). Server apt lacks `python3.12-venv`; docs give a no-root `uv` path and `requires-python` is
+now `>=3.10`.
+
 Next (Phase 1 remainder)
 - Wrap `RunExperimentTool`'s subprocess in a GPU container (`toolkits/sandbox/docker_runner.py`).
 - First real run on the V100 server with `v100-ollama`, then egress audit.

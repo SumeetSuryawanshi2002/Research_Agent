@@ -12,17 +12,28 @@ with the `dev` profile (Ollama + `qwen3:4b`); production runs on the V100 server
 | FlashAttention-2 | no (needs sm80) | vLLM falls back to xformers; fine |
 | AWQ / Marlin kernels | no (need sm75 / sm80) | use **GPTQ-Int4** or plain fp16 checkpoints |
 | FP8 | no | — |
-| Memory | 16 GB or 32 GB per card | see model table below |
+| Memory | **32 GB per card** on the target server | see model table below |
 
-Check your card: `nvidia-smi --query-gpu=name,memory.total,compute_cap --format=csv`.
+**Target server (confirmed 2026-12-04 from `nvidia-smi`):** 8× Tesla V100-SXM2-32GB. Cards 2 and 3 are
+occupied by other users' jobs (9 GB and 18 GB in use); cards 4–7 are free. Everything below assumes we use
+**GPUs 4–7 only**. Re-check with `nvidia-smi --query-gpu=index,memory.used,memory.total --format=csv` before starting.
+
+Recommended placement (128 GB free across 4 cards):
+
+| Cards | Service | Models |
+|---|---|---|
+| 4, 5 | vLLM main (tensor-parallel 2) | Qwen3-32B-GPTQ-Int4 (or fp16 Qwen3-32B with TP=4 on 4–7, dropping the vision card) |
+| 6 | vLLM vision | Qwen2.5-VL-7B-Instruct fp16 |
+| 7 | Ollama | `gpt-oss:20b` reviewer (second model family) + small helpers |
+| 4–7 | Ollama-only path (no vLLM) | all models of `v100-ollama.yaml` resident at once (≈67 GB) |
 
 ### Model fit (per card, leaving ~20% for KV cache at 32k context)
 
 | Card | Role models (GPTQ-Int4 / Ollama Q4_K_M) | Vision model |
 |---|---|---|
-| V100 **32 GB** | Qwen3-32B (≈18–20 GB) · Qwen3-30B-A3B (≈17 GB) · Qwen3-Coder-30B-A3B | Qwen2.5-VL-7B fp16 (≈16 GB) on a second card, or Qwen2.5-VL-3B (≈8 GB) |
-| V100 **16 GB** | Qwen3-14B (≈9 GB) · Qwen3-8B fp16 (≈16 GB, tight) | Qwen2.5-VL-3B |
-| 2+ cards | main model on GPU 0, vision + reviewer (other family, e.g. `gpt-oss:20b`) on GPU 1 | |
+| V100 **32 GB** | Qwen3-32B (≈18–20 GB) · Qwen3-30B-A3B (≈17 GB) · Qwen3-Coder-30B-A3B | Qwen2.5-VL-7B fp16 (≈16 GB) on its own card |
+| 2 cards (TP=2) | Qwen3-32B-GPTQ-Int4 with 2× the KV cache / throughput | |
+| 4 cards (TP=4) | Qwen3-32B **fp16** (≈66 GB weights), no quantisation loss | |
 
 Model names change often; verify the exact Hugging Face repo id (`Qwen/Qwen3-32B-GPTQ-Int4` etc.)
 before pulling, and prefer an official Qwen quantisation.
@@ -39,8 +50,26 @@ sudo apt-get update && sudo apt-get install -y nvidia-container-toolkit
 sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker
 docker run --rm --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi   # sanity check
 
-# TeX Live for the writeup agent, Python 3.11/3.12, git
-sudo apt-get install -y texlive-latex-extra texlive-bibtex-extra texlive-fonts-recommended python3.12-venv git
+# TeX Live for the writeup agent, git
+sudo apt-get install -y texlive-latex-extra texlive-bibtex-extra texlive-fonts-recommended git
+```
+
+### Python without root (the server's apt has no `python3.12-venv`)
+
+The project needs Python 3.10–3.12. Three options, pick the first that works:
+
+```bash
+# (a) an existing venv is active ("(venv)" in the prompt): just check its version
+python --version                      # 3.10, 3.11 or 3.12 is fine -> skip to section 3
+
+# (b) uv (open-source, MIT/Apache) downloads a private Python 3.12, no sudo needed
+curl -LsSf https://astral.sh/uv/install.sh | sh && source ~/.local/bin/env
+cd ~/Research_Agent && uv venv --python 3.12 .venv && source .venv/bin/activate
+uv pip install -e ".[tracing,experiments]"
+
+# (c) system Python (Ubuntu 22.04 ships 3.10): the venv package must match the system version
+sudo apt-get install -y python3-venv          # not python3.12-venv
+python3 -m venv .venv && source .venv/bin/activate
 ```
 
 ## 2. Serve the models
@@ -49,7 +78,7 @@ sudo apt-get install -y texlive-latex-extra texlive-bibtex-extra texlive-fonts-r
 
 ```bash
 docker compose -f docker/compose.v100.yaml --profile ollama up -d
-docker exec -it $(docker ps -qf name=ollama) ollama pull qwen3:32b        # or qwen3:14b on 16 GB
+docker exec -it $(docker ps -qf name=ollama) ollama pull qwen3:32b
 docker exec -it $(docker ps -qf name=ollama) ollama pull qwen3:30b-a3b
 docker exec -it $(docker ps -qf name=ollama) ollama pull qwen3-coder:30b
 docker exec -it $(docker ps -qf name=ollama) ollama pull gpt-oss:20b       # second family for reviewers
@@ -63,7 +92,7 @@ Use profile `v100-ollama` (`configs/llm/v100-ollama.yaml`). Ollama serves on the
 ### Option B — vLLM (faster, guided JSON decoding, better for the PI/reviewer verdict schemas)
 
 ```bash
-export VLLM_MAIN_MODEL=Qwen/Qwen3-32B-GPTQ-Int4      # V100-16GB: Qwen/Qwen3-14B-GPTQ-Int4
+export VLLM_MAIN_MODEL=Qwen/Qwen3-32B-GPTQ-Int4      # GPU placement: VLLM_MAIN_GPUS / VISION_GPU / OLLAMA_GPUS in .env
 export VLLM_VISION_MODEL=Qwen/Qwen2.5-VL-7B-Instruct # needs a second card or VISION_GPU=0 with a 3B model
 docker compose -f docker/compose.v100.yaml --profile vllm up -d
 curl -s http://localhost:8000/v1/models
@@ -89,7 +118,7 @@ export PHOENIX_COLLECTOR_ENDPOINT=http://localhost:6006/v1/traces
 
 ```bash
 git clone <your fork> Research_Agent && cd Research_Agent
-python3.12 -m venv .venv && source .venv/bin/activate
+source .venv/bin/activate        # created in section 1 (uv or python3 -m venv)
 pip install -e ".[tracing,experiments]"
 cp .env.example .env            # set OLLAMA_HOST_URL / VLLM_MAIN_URL if the servers are on another host
 

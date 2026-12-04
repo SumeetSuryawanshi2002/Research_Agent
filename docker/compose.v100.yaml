@@ -3,6 +3,10 @@
 #   docker compose -f docker/compose.v100.yaml --profile ollama up -d    # Ollama (simplest path)
 #   docker compose -f docker/compose.v100.yaml --profile obs up -d       # Phoenix tracing + SearXNG
 # V100 notes: --dtype half (no bf16), GPTQ int4 (AWQ/Marlin kernels need sm75/sm80), no FlashAttention-2.
+# GPU placement is by NVIDIA_VISIBLE_DEVICES (needs `nvidia-ctk runtime configure --runtime=docker`).
+# Target server: 8x Tesla V100-SXM2-32GB; cards 2 and 3 are occupied by other jobs, use 4-7.
+#   VLLM_MAIN_GPUS=4,5 VLLM_TP=2 (main)   VISION_GPU=6 (vision)   OLLAMA_GPUS=7 (reviewer family)
+# Full fp16 Qwen3-32B instead of GPTQ: VLLM_MAIN_MODEL=Qwen/Qwen3-32B VLLM_MAIN_QUANT= VLLM_TP=4 (uses 4-7, no vision card).
 # Verify the exact HF repo ids before pulling; set HF_TOKEN in .env for gated repos.
 
 services:
@@ -11,14 +15,10 @@ services:
     profiles: ["vllm"]
     restart: unless-stopped
     ipc: host
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              device_ids: ["0"]
-              capabilities: [gpu]
+    runtime: nvidia
     environment:
+      # GPUs for the main model (comma list). Server default: cards 4,5 (2,3 are used by other jobs).
+      - NVIDIA_VISIBLE_DEVICES=${VLLM_MAIN_GPUS:-4,5}
       - HF_TOKEN=${HF_TOKEN:-}
       - HF_HUB_ENABLE_HF_TRANSFER=1
     volumes:
@@ -28,7 +28,8 @@ services:
       --model ${VLLM_MAIN_MODEL:-Qwen/Qwen3-32B-GPTQ-Int4}
       --served-model-name ${VLLM_MAIN_MODEL:-Qwen/Qwen3-32B-GPTQ-Int4}
       --dtype half
-      --quantization gptq
+      --quantization ${VLLM_MAIN_QUANT:-gptq}
+      --tensor-parallel-size ${VLLM_TP:-2}
       --max-model-len ${VLLM_MAIN_CTX:-32768}
       --gpu-memory-utilization 0.92
       --enable-auto-tool-choice
@@ -46,14 +47,9 @@ services:
     profiles: ["vllm"]
     restart: unless-stopped
     ipc: host
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              device_ids: ["${VISION_GPU:-1}"]
-              capabilities: [gpu]
+    runtime: nvidia
     environment:
+      - NVIDIA_VISIBLE_DEVICES=${VISION_GPU:-6}
       - HF_TOKEN=${HF_TOKEN:-}
     volumes:
       - ${HF_CACHE:-~/.cache/huggingface}:/root/.cache/huggingface
@@ -71,17 +67,14 @@ services:
     image: ollama/ollama:latest
     profiles: ["ollama"]
     restart: unless-stopped
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
+    runtime: nvidia
     environment:
+      # Ollama-only path: give it all four free cards (≈67 GB of models in v100-ollama.yaml).
+      # Alongside vLLM: set OLLAMA_GPUS=7 (reviewer gpt-oss:20b + small models fit one card).
+      - NVIDIA_VISIBLE_DEVICES=${OLLAMA_GPUS:-4,5,6,7}
       - OLLAMA_KEEP_ALIVE=24h
       - OLLAMA_NUM_PARALLEL=2
-      - OLLAMA_MAX_LOADED_MODELS=3
+      - OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS:-5}
       - OLLAMA_FLASH_ATTENTION=0
     volumes:
       - ollama:/root/.ollama
