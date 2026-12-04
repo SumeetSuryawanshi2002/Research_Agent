@@ -132,6 +132,12 @@ python scripts/smoke_models.py
 python launch_multiagent.py --no-log-redirect --task "<your research task>"
 ```
 
+Or drive everything from the web control panel (see `docs/CONTROL_PANEL.md`):
+
+```bash
+pip install -e ".[ui]" && python -m ui          # then: ssh -L 8765:127.0.0.1:8765 user@server from your laptop
+```
+
 Resume a run: `python launch_multiagent.py --resume results/freephdlabor_<timestamp> --task "..."`.
 Interrupt a run: `nc 127.0.0.1 5001` then type `interrupt`, your instruction, two blank lines, and `m`.
 

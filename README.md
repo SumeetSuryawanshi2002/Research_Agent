@@ -5,6 +5,8 @@
 >
 > * Quick start (CPU laptop): `ollama pull qwen3:4b`, `pip install -e ".[tracing]"`, `python scripts/smoke_models.py`,
 >   then `python launch_multiagent.py --no-log-redirect --task "..."`.
+> * Web control panel (runs, live console, per-agent steps, role → model editor, GPU telemetry):
+>   `pip install -e ".[ui]"`, `python -m ui`, open http://127.0.0.1:8765 — see [docs/CONTROL_PANEL.md](docs/CONTROL_PANEL.md).
 > * GPU server (Tesla V100): see [docs/DEPLOY_V100.md](docs/DEPLOY_V100.md) and `docker/compose.v100.yaml`.
 > * Roadmap towards a full research organisation (proposers, PI, ranker, safety gate, peer message bus):
 >   [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).

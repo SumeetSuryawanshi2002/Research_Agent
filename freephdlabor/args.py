@@ -94,6 +94,12 @@ Examples:
     )
 
     parser.add_argument(
+        "--workspace",
+        type=str,
+        default=None,
+        help="Use this directory as the run workspace (created if missing). Used by the web UI to own the run folder.",
+    )
+    parser.add_argument(
         "--resume",
         type=str,
         help="Resume from an existing workspace directory (e.g., results/freephdlabor_20250128_143022/).",

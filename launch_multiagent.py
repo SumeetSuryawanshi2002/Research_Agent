@@ -120,6 +120,11 @@ def main():
             "Continue working on the previous research task. Meticulously analyze the existing files, "
             "then plan how to call the relevant agents to further progress the research task and deliver better research outputs."
         )
+    elif args.workspace:
+        results_base_dir = os.path.abspath(args.workspace)
+        os.makedirs(results_base_dir, exist_ok=True)
+        task = args.task or "Continue working on the research task described in the workspace."
+        print(f"📁 Using workspace: {results_base_dir}")
     else:
         task = args.task or (
             "Investigate whether training small language models with multiple paraphrased responses reduces hallucinations "

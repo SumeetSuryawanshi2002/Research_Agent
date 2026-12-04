@@ -1,0 +1,49 @@
+# Control panel (web UI)
+
+A local web app to start, watch and steer research runs, and to assign models to agent roles,
+without touching YAML by hand. Backend: FastAPI (`ui/server.py`); frontend: plain HTML/JS
+(`ui/static/`), no build step, no external CDN.
+
+```bash
+pip install -e ".[ui]"
+python -m ui                       # http://127.0.0.1:8765
+python -m ui --host 0.0.0.0 --port 8765   # only behind a firewall: the panel has no login
+```
+
+On the GPU server, keep it on localhost and tunnel: `ssh -L 8765:127.0.0.1:8765 user@server`,
+then open http://127.0.0.1:8765 on your laptop.
+
+## Pages
+
+| Page | What it shows / does |
+|---|---|
+| **Overview** | Active runs, active profile and endpoint reachability, GPU memory, host CPU/RAM/disk, Docker status, recent runs. |
+| **Runs** | Every workspace under `results/`. Runs started from the panel carry status, profile, task and elapsed time; CLI runs appear as *external* (read-only, resumable). |
+| **Run → Console** | Live console of the launcher (server-sent events), colourised; raw log download. |
+| **Run → Steps** | Every completed agent step (manager and workers) with model output, tool calls, observations, errors, timing. Read from the live step backups, so it fills in while the run is going. |
+| **Run → LLM calls** | Call count, prompt/completion tokens and model time, per agent; the last 60 calls with input/output excerpts. |
+| **Run → Messages** | Inter-agent message files the manager writes when it delegates. |
+| **Run → Files** | Workspace browser with inline viewer for text, images and the compiled PDF. |
+| **Run → Control** | Human-in-the-loop instruction (modify current task / give a new task), Stop, Resume, Delete. |
+| **Roles & Models** | Profile picker, per-role endpoint/model/context/max-tokens/temperature/family table with model lists fetched from the endpoint, vision and experiment-subprocess models, endpoint editor, executor (local/docker) and open-only policy, validate, save, save-as, activate, smoke test. |
+| **System** | Per-GPU memory/utilisation/temperature/power (nvidia-smi), host stats, Docker, LaTeX, background jobs. |
+
+## How control works
+
+* **Start**: the panel runs `launch_multiagent.py --workspace results/freephdlabor_<ts> --profile <p> --callback-port <free port> --task "..."`
+  as a child process with its console captured to `<workspace>/console.log`. The registry is `results/.ui_jobs.json`.
+* **Instruction**: sent over the launcher's TCP interrupt port using its own protocol
+  (`interrupt`, the text, two blank lines, `m`/`n`). The manager reads it at its next step boundary and
+  appends it to memory; expect a delay of one step. Sent instructions are kept in `<workspace>/.ui_interrupts.jsonl`.
+* **Stop**: terminates the launcher and every child process (experiment subprocesses included). Files stay.
+* **Resume**: starts a new launcher with `--resume <workspace>`; agents reload their memory files.
+* **Role changes** are written to `configs/llm/<profile>.yaml` and validated with the same open-only policy
+  the launcher enforces (a proprietary model name is refused). They apply to runs started afterwards; a running
+  run keeps the models it was built with.
+* **Smoke test** runs `scripts/smoke_models.py --profile <p>` as a background job and streams its output.
+
+## Security notes
+
+No authentication, no TLS: bind to localhost (default) or tunnel. File access is restricted to the
+`results/` tree; profile names are validated. The panel can delete workspaces and stop processes, so do not
+expose it to an untrusted network.

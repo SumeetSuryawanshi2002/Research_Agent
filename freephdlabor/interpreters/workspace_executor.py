@@ -44,7 +44,15 @@ class WorkspacePythonExecutor(LocalPythonExecutor):
         # Ensure additional_authorized_imports is always a list
         if additional_authorized_imports is None:
             additional_authorized_imports = []
-            
+        # smolagents >= 1.20 refuses authorized imports that are not installed. Optional scientific
+        # packages may be absent on a dev machine: drop them with a warning instead of failing.
+        import importlib.util
+
+        missing = [m for m in additional_authorized_imports if m != "*" and importlib.util.find_spec(m.split(".")[0]) is None]
+        if missing:
+            logging.warning("WorkspacePythonExecutor: skipping authorized imports that are not installed: %s", ", ".join(missing))
+            additional_authorized_imports = [m for m in additional_authorized_imports if m not in missing]
+
         super().__init__(
             additional_authorized_imports=additional_authorized_imports,
             max_print_outputs_length=max_print_outputs_length,

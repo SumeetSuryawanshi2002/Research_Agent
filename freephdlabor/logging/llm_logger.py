@@ -212,12 +212,13 @@ class LoggingLiteLLMModel:
         Returns:
             Dictionary with token usage info or None
         """
-        if hasattr(response, 'token_usage') and response.token_usage:
-            return {
-                "prompt_tokens": getattr(response.token_usage, 'prompt_tokens', 0),
-                "completion_tokens": getattr(response.token_usage, 'completion_tokens', 0),
-                "total_tokens": getattr(response.token_usage, 'total_tokens', 0)
-            }
+        usage = getattr(response, 'token_usage', None)
+        if usage:
+            # smolagents >= 1.20 names them input_tokens/output_tokens; older builds used prompt/completion.
+            prompt = getattr(usage, 'input_tokens', None) or getattr(usage, 'prompt_tokens', 0) or 0
+            completion = getattr(usage, 'output_tokens', None) or getattr(usage, 'completion_tokens', 0) or 0
+            total = getattr(usage, 'total_tokens', None) or (prompt + completion)
+            return {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": total}
         return None
     
     def _get_workspace_run_id(self) -> str:

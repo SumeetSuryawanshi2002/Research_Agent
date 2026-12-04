@@ -395,6 +395,11 @@ busy with other jobs, cards 4–7 free (128 GB). Compose/profiles/docs now defau
 on 6; Ollama on 7 or 4–7). Server apt lacks `python3.12-venv`; docs give a no-root `uv` path and `requires-python` is
 now `>=3.10`.
 
+Web control panel added (`ui/`, `docs/CONTROL_PANEL.md`): FastAPI backend + static frontend; start/stop/resume runs,
+live console (SSE), per-agent steps, LLM-call accounting, workspace file viewer, human-in-the-loop instructions
+over the launcher's TCP port, per-role model editor with endpoint model lists and open-only validation, smoke test,
+GPU/host telemetry. Launcher gained `--workspace`; `WorkspacePythonExecutor` drops uninstalled authorized imports.
+
 Next (Phase 1 remainder)
 - Wrap `RunExperimentTool`'s subprocess in a GPU container (`toolkits/sandbox/docker_runner.py`).
 - First real run on the V100 server with `v100-ollama`, then egress audit.
