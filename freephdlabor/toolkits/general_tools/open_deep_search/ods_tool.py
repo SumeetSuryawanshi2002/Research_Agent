@@ -21,12 +21,13 @@ class OpenDeepSearchTool(Tool):
     def __init__(
         self,
         model_name: Optional[str] = None,
-        reranker: str = "infinity",
+        reranker: Optional[str] = None,
         search_provider: Optional[Literal["serper", "searxng"]] = None,
     ):
         super().__init__()
         self.search_model_name = model_name  # LiteLLM model name
-        self.reranker = reranker
+        # Reranker: ODS_RERANKER env (ollama | infinity | jina); default Ollama embeddings (no extra service).
+        self.reranker = reranker or os.getenv("ODS_RERANKER", "ollama")
         # Provider precedence: explicit arg > SEARCH_PROVIDER env > SearXNG if configured > Serper
         if search_provider is None:
             search_provider = os.getenv("SEARCH_PROVIDER") or ("searxng" if os.getenv("SEARXNG_INSTANCE_URL") else "serper")

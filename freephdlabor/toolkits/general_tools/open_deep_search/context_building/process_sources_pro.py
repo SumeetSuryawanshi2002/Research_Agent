@@ -1,9 +1,13 @@
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 import asyncio
-from ..context_scraping.crawl4ai_scraper import WebScraper
+try:
+    from ..context_scraping.crawl4ai_scraper import WebScraper
+except ImportError:  # crawl4ai (the 'search' extra) is optional; the search tool reports itself unavailable
+    WebScraper = None
 from ..ranking_models.infinity_rerank import InfinitySemanticSearcher
 from ..ranking_models.jina_reranker import JinaReranker
+from ..ranking_models.ollama_rerank import OllamaSemanticSearcher
 from ..ranking_models.chunker import Chunker
 
 @dataclass
@@ -22,6 +26,10 @@ class SourceProcessor:
     ):
         self.strategies = strategies
         self.filter_content = filter_content
+        if WebScraper is None:
+            raise RuntimeError(
+                "Web scraping needs the optional 'search' extra: pip install -e '.[search]' && crawl4ai-setup"
+            )
         self.scraper = WebScraper(
             strategies=self.strategies, 
             filter_content=self.filter_content
@@ -33,7 +41,10 @@ class SourceProcessor:
         if reranker.lower() == "jina":
             self.semantic_searcher = JinaReranker()
             print("Using Jina Reranker")
-        else:  # default to infinity
+        elif reranker.lower() == "ollama":
+            self.semantic_searcher = OllamaSemanticSearcher()
+            print(f"Using Ollama embeddings reranker ({self.semantic_searcher.model_name} @ {self.semantic_searcher.api_base})")
+        else:  # infinity server
             self.semantic_searcher = InfinitySemanticSearcher()
             print("Using Infinity Reranker")
 

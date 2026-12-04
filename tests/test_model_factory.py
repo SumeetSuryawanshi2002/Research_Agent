@@ -141,3 +141,43 @@ def test_web_search_tool_builds_without_any_search_backend(monkeypatch):
     monkeypatch.setenv("SEARXNG_INSTANCE_URL", "http://127.0.0.1:8080")
     tool = OpenDeepSearchTool(model_name="ollama_chat/qwen3:4b")
     assert tool.search_provider == "searxng" and tool.configured
+
+
+def test_ollama_reranker_ranks_by_cosine(monkeypatch):
+    import freephdlabor.utils  # noqa: F401
+    from freephdlabor.toolkits.general_tools.open_deep_search.ranking_models import ollama_rerank
+
+    vectors = {"q": [1.0, 0.0], "near": [0.9, 0.1], "far": [0.0, 1.0]}
+
+    class _Resp:
+        def __init__(self, payload):
+            self._p = payload
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self._p
+
+    def fake_post(url, json, timeout):
+        assert url.endswith("/api/embed") and json["model"] == "test-embed"
+        return _Resp({"embeddings": [vectors[t] for t in json["input"]]})
+
+    monkeypatch.setattr(ollama_rerank.requests, "post", fake_post)
+    monkeypatch.setenv("ODS_EMBED_MODEL", "test-embed")
+    monkeypatch.setenv("OLLAMA_HOST_URL", "http://127.0.0.1:11435")
+    r = ollama_rerank.OllamaSemanticSearcher()
+    assert r.api_base == "http://127.0.0.1:11435"
+    ranked = r.rerank("q", ["far", "near"], top_k=2, normalize="none")
+    assert [d["document"] for d in ranked] == ["near", "far"]
+
+
+def test_search_tool_reranker_from_env(monkeypatch):
+    import freephdlabor.utils  # noqa: F401
+    from freephdlabor.toolkits.general_tools.open_deep_search.ods_tool import OpenDeepSearchTool
+
+    for var in ("SERPER_API_KEY", "SEARXNG_INSTANCE_URL", "SEARCH_PROVIDER", "ODS_RERANKER"):
+        monkeypatch.delenv(var, raising=False)
+    assert OpenDeepSearchTool(model_name="ollama_chat/x").reranker == "ollama"
+    monkeypatch.setenv("ODS_RERANKER", "infinity")
+    assert OpenDeepSearchTool(model_name="ollama_chat/x").reranker == "infinity"

@@ -123,6 +123,25 @@ docker compose -f docker/compose.v100.yaml --profile obs up -d   # Phoenix on :6
 export PHOENIX_COLLECTOR_ENDPOINT=http://localhost:6006/v1/traces
 ```
 
+### Web search (optional, open-source stack)
+
+The `web_search` tool needs three things; without them it simply reports itself unavailable and the
+agents fall back to the arXiv / Semantic Scholar tools.
+
+1. **A search backend: self-hosted SearXNG** (no API key). With Docker:
+   `docker compose -f docker/compose.v100.yaml --profile obs up -d searxng` (port 8080). Without Docker,
+   SearXNG installs from source into its own venv: clone `https://github.com/searxng/searxng`,
+   `pip install -e .`, copy `searx/settings.yml` to `~/searxng-settings.yml`, set a `server.secret_key`,
+   add `json` under `search.formats`, then run `SEARXNG_SETTINGS_PATH=~/searxng-settings.yml python -m searx.webapp`
+   (listens on 127.0.0.1:8888) inside a `screen`. Check: `curl "http://127.0.0.1:8888/search?q=test&format=json"`.
+2. **The scraper**: `pip install -e ".[search]"` then `crawl4ai-setup` (downloads Playwright Chromium into
+   `~/.cache/ms-playwright`; system libraries via `sudo playwright install-deps chromium` if `crawl4ai-doctor` complains).
+3. **A reranker**: by default (`ODS_RERANKER=ollama`) the embeddings come from the Ollama endpoint, so just pull an
+   embedding model: `OLLAMA_HOST=127.0.0.1:11435 ollama pull qwen3-embedding:0.6b` (or `bge-m3`, set `ODS_EMBED_MODEL`).
+
+Then in `.env`: `SEARXNG_INSTANCE_URL=http://127.0.0.1:8888` (or :8080 for the Docker service), and verify with
+`python scripts/smoke_search.py --no-pro` (search only) and `python scripts/smoke_search.py` (full pipeline).
+
 ## 3. Install and run the agents
 
 ```bash
