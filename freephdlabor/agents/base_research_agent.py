@@ -129,6 +129,21 @@ class BaseResearchAgent(CodeAgent):
         directory context, solving working directory confusion issues.
         """
         if hasattr(self, 'workspace_dir') and self.workspace_dir:
+            # smolagents >= 1.20 refuses authorized imports that are not installed. Drop missing
+            # optional packages with a warning instead of failing agent construction.
+            import importlib.util
+            missing = [m for m in self.additional_authorized_imports
+                       if m != "*" and importlib.util.find_spec(m.split(".")[0]) is None]
+            if missing:
+                self.logger.log(f"[{self.name}] skipping authorized imports not installed: {', '.join(missing)}", level=1)
+                self.additional_authorized_imports = [m for m in self.additional_authorized_imports if m not in missing]
+            if os.environ.get("FREEPHDLABOR_EXECUTOR", "local").lower() == "docker":
+                from ..interpreters.docker_workspace_executor import make_docker_workspace_executor
+                return make_docker_workspace_executor(
+                    workspace_dir=self.workspace_dir,
+                    additional_authorized_imports=self.additional_authorized_imports,
+                    logger=self.logger,
+                )
             return WorkspacePythonExecutor(
                 workspace_dir=self.workspace_dir,
                 additional_authorized_imports=self.additional_authorized_imports

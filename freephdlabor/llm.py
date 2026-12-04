@@ -4,9 +4,13 @@ import re
 import base64
 from typing import List, Union, Optional, Dict, Any
 
-import anthropic
 import backoff
 import openai
+
+try:
+    import anthropic  # optional: proprietary provider, unused under open_only
+except ImportError:
+    anthropic = None
 
 MAX_NUM_TOKENS = 4096
 
@@ -391,15 +395,13 @@ def get_response_from_vlm(
         messages.append({"role": "system", "content": system_message})
     messages.extend(new_msg_history)
     
-    # Make API call (currently only supports OpenAI-compatible VLMs)
-    if "gpt-4o" in model or "gpt-4-vision" in model or model.startswith("gpt-5.5") or model.startswith("gpt-5.6"):
+    # Make API call: any OpenAI-compatible VLM (local vLLM/Ollama server) or legacy GPT models
+    if _local_vlm_base() or "gpt-4o" in model or "gpt-4-vision" in model or model.startswith("gpt-5.5") or model.startswith("gpt-5.6"):
         response = client.chat.completions.create(
             model=model,
             messages=messages,
             temperature=temperature,
-            max_tokens=MAX_NUM_TOKENS,
-            n=1,
-            seed=0,
+            max_tokens=int(os.environ.get("FREEPHDLABOR_VLM_MAX_TOKENS", MAX_NUM_TOKENS)),
         )
         content_response = response.choices[0].message.content
         
@@ -421,16 +423,27 @@ def get_response_from_vlm(
     return content_response, new_msg_history
 
 
-def create_vlm_client(model: str = "gpt-5.6"):
+def _local_vlm_base():
+    """OpenAI-compatible base URL of the configured local VLM endpoint (from the LLM profile)."""
+    return os.environ.get("FREEPHDLABOR_VLM_API_BASE")
+
+
+def create_vlm_client(model: str = None):
     """
     Create a VLM client for vision tasks.
-    
-    Args:
-        model: VLM model name (defaults to GPT-5.6)
-        
+
+    With FREEPHDLABOR_VLM_API_BASE set (exported from the LLM profile), returns an OpenAI
+    client pointed at the local server and the profile's VLM model.
+
     Returns:
         Tuple of (client, model_name)
     """
+    local_base = _local_vlm_base()
+    if local_base:
+        local_model = os.environ.get("FREEPHDLABOR_VLM_MODEL") or model
+        print(f"Using local VLM {local_model} at {local_base}.")
+        return openai.OpenAI(base_url=local_base, api_key=os.environ.get("FREEPHDLABOR_VLM_API_KEY", "EMPTY")), local_model
+    model = model or "gpt-5.6"
     if "gpt-4o" in model or "gpt-4-vision" in model or model.startswith("gpt-5.5") or model.startswith("gpt-5.6"):
         print(f"Using OpenAI VLM API with model {model}.")
         return openai.OpenAI(), model

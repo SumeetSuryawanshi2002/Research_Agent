@@ -1,0 +1,113 @@
+# Model serving stack for a Tesla V100 server (compute capability 7.0).
+#   docker compose -f docker/compose.v100.yaml --profile vllm up -d      # vLLM main + vision servers
+#   docker compose -f docker/compose.v100.yaml --profile ollama up -d    # Ollama (simplest path)
+#   docker compose -f docker/compose.v100.yaml --profile obs up -d       # Phoenix tracing + SearXNG
+# V100 notes: --dtype half (no bf16), GPTQ int4 (AWQ/Marlin kernels need sm75/sm80), no FlashAttention-2.
+# Verify the exact HF repo ids before pulling; set HF_TOKEN in .env for gated repos.
+
+services:
+  vllm-main:
+    image: vllm/vllm-openai:latest
+    profiles: ["vllm"]
+    restart: unless-stopped
+    ipc: host
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0"]
+              capabilities: [gpu]
+    environment:
+      - HF_TOKEN=${HF_TOKEN:-}
+      - HF_HUB_ENABLE_HF_TRANSFER=1
+    volumes:
+      - ${HF_CACHE:-~/.cache/huggingface}:/root/.cache/huggingface
+    ports: ["8000:8000"]
+    command: >
+      --model ${VLLM_MAIN_MODEL:-Qwen/Qwen3-32B-GPTQ-Int4}
+      --served-model-name ${VLLM_MAIN_MODEL:-Qwen/Qwen3-32B-GPTQ-Int4}
+      --dtype half
+      --quantization gptq
+      --max-model-len ${VLLM_MAIN_CTX:-32768}
+      --gpu-memory-utilization 0.92
+      --enable-auto-tool-choice
+      --tool-call-parser hermes
+      --enable-prefix-caching
+      --api-key EMPTY
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:8000/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 20
+
+  vllm-vision:
+    image: vllm/vllm-openai:latest
+    profiles: ["vllm"]
+    restart: unless-stopped
+    ipc: host
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${VISION_GPU:-1}"]
+              capabilities: [gpu]
+    environment:
+      - HF_TOKEN=${HF_TOKEN:-}
+    volumes:
+      - ${HF_CACHE:-~/.cache/huggingface}:/root/.cache/huggingface
+    ports: ["8001:8000"]
+    command: >
+      --model ${VLLM_VISION_MODEL:-Qwen/Qwen2.5-VL-7B-Instruct}
+      --served-model-name ${VLLM_VISION_MODEL:-Qwen/Qwen2.5-VL-7B-Instruct}
+      --dtype half
+      --max-model-len 16384
+      --gpu-memory-utilization 0.90
+      --limit-mm-per-prompt image=8
+      --api-key EMPTY
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["ollama"]
+    restart: unless-stopped
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    environment:
+      - OLLAMA_KEEP_ALIVE=24h
+      - OLLAMA_NUM_PARALLEL=2
+      - OLLAMA_MAX_LOADED_MODELS=3
+      - OLLAMA_FLASH_ATTENTION=0
+    volumes:
+      - ollama:/root/.ollama
+    ports: ["11434:11434"]
+
+  phoenix:
+    image: arizephoenix/phoenix:latest
+    profiles: ["obs"]
+    restart: unless-stopped
+    ports: ["6006:6006", "4317:4317"]
+    volumes:
+      - phoenix:/mnt/data
+    environment:
+      - PHOENIX_WORKING_DIR=/mnt/data
+
+  searxng:
+    image: searxng/searxng:latest
+    profiles: ["obs"]
+    restart: unless-stopped
+    ports: ["8080:8080"]
+    volumes:
+      - searxng:/etc/searxng
+    environment:
+      - SEARXNG_BASE_URL=http://localhost:8080/
+
+volumes:
+  ollama: {}
+  phoenix: {}
+  searxng: {}

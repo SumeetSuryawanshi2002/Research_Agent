@@ -1,3 +1,16 @@
+> **Open-source-only fork.** This repository is a fork of [ltjed/freephdlabor](https://github.com/ltjed/freephdlabor)
+> re-targeted at locally served open-weight models (Ollama, vLLM, llama.cpp, SGLang via LiteLLM): no proprietary
+> API is called, and the launcher refuses proprietary model names while `open_only: true`.
+> Models are chosen per agent role in `configs/llm/<profile>.yaml`; `.llm_config.yaml` picks the profile.
+>
+> * Quick start (CPU laptop): `ollama pull qwen3:4b`, `pip install -e ".[tracing]"`, `python scripts/smoke_models.py`,
+>   then `python launch_multiagent.py --no-log-redirect --task "..."`.
+> * GPU server (Tesla V100): see [docs/DEPLOY_V100.md](docs/DEPLOY_V100.md) and `docker/compose.v100.yaml`.
+> * Roadmap towards a full research organisation (proposers, PI, ranker, safety gate, peer message bus):
+>   [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
+>
+> The original README follows.
+
 <p align="center">
   <img src="assets/logo.png" alt="freephdlabor logo" width="600">
 </p>

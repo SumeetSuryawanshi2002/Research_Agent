@@ -1,0 +1,40 @@
+# Tesla V100 server, simplest path: Ollama (llama.cpp CUDA, works on sm70 without special flags).
+# Fill in the server host. Memory guide: V100-32GB -> 32B Q4_K_M (~20 GB) fits; V100-16GB -> 14B Q4_K_M (~9 GB).
+open_only: true
+executor: docker
+
+endpoints:
+  ollama:
+    provider: ollama
+    api_base: ${OLLAMA_HOST_URL:-http://127.0.0.1:11434}
+
+roles:
+  default:
+    endpoint: ollama
+    model: qwen3:32b          # V100-16GB: use qwen3:14b
+    context_length: 32768
+    max_tokens: 6144
+    temperature: 0.6
+    family: qwen
+  manager:
+    model: qwen3:30b-a3b       # fast MoE for routing
+  experimentation:
+    model: qwen3-coder:30b
+  reviewer:
+    # Different family from the PI/writeup model to reduce self-confirmation.
+    model: gpt-oss:20b
+    family: gpt-oss
+  proofreading:
+    model: qwen3:14b
+
+vlm:
+  endpoint: ollama
+  model: qwen2.5vl:7b
+  max_tokens: 2048
+
+run_experiment_tool:
+  endpoint: ollama
+  code_model: qwen3-coder:30b
+  feedback_model: qwen3:32b
+  vlm_model: qwen2.5vl:7b
+  report_model: qwen3:32b

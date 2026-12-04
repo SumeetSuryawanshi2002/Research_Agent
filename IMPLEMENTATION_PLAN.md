@@ -1,0 +1,395 @@
+# Open-Source Autonomous Research Organisation — Implementation Plan (v2)
+
+**Goal:** a multi-agent system in which specialised agents research a topic autonomously, talk to each other, check each other's work, run experiments, and converge on written conclusions — built only from open-source packages and open-weight models, with no proprietary API in the loop.
+
+**Base to customise:** [ltjed/freephdlabor](https://github.com/ltjed/freephdlabor) (MIT, smolagents + LiteLLM, manager–worker, file-based shared workspace).
+**Scientific-rigour design to graft on:** arXiv 2610.40589 ("Collaborative AI agents for autonomous experimental research with solid-state quantum spins", Mansouri et al., Institute of Science Tokyo; code released as [Auctopus](https://github.com/E-zClap/auctopus), MIT).
+**Additional sources (v2):** own survey of 2025–26 open-source AI-scientist systems, multi-agent frameworks and protocols, and MCP (sections 1.2, 3.2, 4a). Everything marked *unverified* was not confirmed from a primary source.
+
+Changes in v2 are summarised in §11.
+
+---
+
+## 1. What the sources contribute
+
+### 1.1 The three links you gave
+
+| Source | Take | Leave |
+|---|---|---|
+| **freephdlabor** | Runnable skeleton: `BaseResearchAgent` (smolagents `CodeAgent`), `ManagerAgent` with `managed_agents`, workspace dir as shared state, memory persistence (`*_memory.jsonl`), context compaction callback, TCP human-interrupt channel, Phoenix tracing, LaTeX toolchain, vendored AI-Scientist-v2 tree-search experiment runner, `.llm_config.yaml` per-component model selection. | Hard dependence on Claude/GPT (model router in `utils.create_model`, AI-Scientist `llm.py` raises on unknown models, VLM helper GPT-only). Purely linear Ideation→Experiment→Writeup→Review flow with no independent verification. Deterministic (non-LLM) compaction. No sandbox. Linux-only env. |
+| **arXiv 2610.40589 / Auctopus** | The *organisation design*: independent **Proposers** (no shared context) → **PI** that can reject whole batches with written reasons → **exclusion list** to force idea diversity → separate **Computational researcher** reproducing claims → **prediction lock** (criteria hashed before data is seen) → **Safety agent** inside human-set limits → **fresh-context Reviewers** who see only the artefact. Verdict vocabulary: *support / contradiction / inconclusive*. Pilots never replace the original verdict. Auctopus repo (15 stars) ships the engine, templates, a mock-model `dry-run`, docs for domain packs/safety/remote agents — but **not the study's prompts**; no documented open-model support. | Everything ran on GPT-6 / Claude via Codex and Claude Code; real NV-centre hardware. |
+| **Google AI Mode thread** | Confirms the pattern space (Agent Laboratory, AI Scientist, VirSci, Sparks, FAROS, Co-Scientist: role specialisation, adversarial debate, closed-loop execution, rejection gates). | Nothing to implement directly. |
+
+### 1.2 What my own survey added (systems worth borrowing from)
+
+Ranked by reusability for an open-weights-only build. Licenses checked on GitHub 2026-12-04.
+
+| # | System | License | What to borrow | Open-model support |
+|---|---|---|---|---|
+| 1 | [Kaimen-Inc/Co-Scientist](https://github.com/Kaimen-Inc/Co-Scientist) (open re-implementation of Google's AI Co-Scientist) | Apache-2.0 | Generation → Reflection → **Ranking by pairwise Elo debates** → Evolution → Proximity clustering → Meta-review; Supervisor over a **durable SQLite task queue** (lease / dead-letter / resume); termination on budget or Elo stability. | **Yes, out of the box** (`ollama`, `openai_compatible` → vLLM). Some debate modes raise `NotImplementedError`. |
+| 2 | [DeepScientist](https://github.com/ResearAI/DeepScientist) (ICLR 2026) | Apache-2.0 | **Findings Memory** that keeps failed paths; Bayesian-optimisation over a Research Map; **one git repo per research "quest"** for auditability; human pause/take-over. | Ollama guide exists; runners are coding agents (use OpenCode to stay open). |
+| 3 | [ASI-Arch](https://github.com/GAIR-NLP/ASI-Arch) | Apache-2.0 | **Blackboard pattern**: MongoDB "collective memory" of all experiments + FAISS dedup + Model Judger + paper-RAG "Cognition Base". | Provider not documented (*unverified*). |
+| 4 | [SageAgent / InternAgent + MLEvolve](https://github.com/InternScience/SageAgent) | Apache-2.0 | MCTS over experiment variants, cross-session outcome memory, paper-reproduction tasks (ResearchClawBench). | OpenRouter-style config; experiment backend is Claude Code → swap. |
+| 5 | [CycleReviewer / DeepReviewer](https://github.com/zhu-minjun/Researcher) (WestlakeNLP) | **custom licence, gated weights** | The only **open-weight reviewer models** (8B/70B/123B on Llama-3.1; DeepReviewer 7B/14B on Qwen) → a fully local, *different-model* critic to avoid self-grading and review-score hacking. | Yes (local weights). Read licence before commercial use. |
+| — | [ToolUniverse](https://github.com/mims-harvard/ToolUniverse) | Apache-2.0 | 2,700+ scientific tools behind **4–5 MCP discovery tools** (`--compact-mode`), two-tier caching for reproducibility. Audit (arXiv 2609.26836) reports silent failures → verify outputs. | Explicitly supports Qwen/DeepSeek/open models. |
+| — | [AI-Researcher (HKUDS)](https://github.com/HKUDS/AI-Researcher) | **no LICENSE file** | Scientist-Bench evaluation idea; `global_state.py` shared-state module. | LiteLLM naming → plausible. Don't vendor code until licensed. |
+| — | [Denario](https://github.com/Denario-AI/Denario) + cmbagent | GPL-3.0 (cmbagent Apache-2) | Planner/controller/engineer loop; LaTeX journal styles. | *unverified* |
+| — | [Robin](https://github.com/Future-House/robin) | Apache-2.0 | Pairwise-ranking prompts (`prompts.py`). | LiteLLM, but data-analysis agents need a paid Edison key. |
+| — | AgentRxiv (branch of Agent Laboratory, MIT) | MIT | Parallel labs sharing a similarity-search preprint server (+9.6 pts on MATH-500 in paper). | — |
+
+Skip or treat as warnings: Dolphin (CC BY-NC), jataware/open-coscientist and gomesgroup/coscientist (Commons Clause), Jr. AI Scientist (release paused; read its risk list: review-score hacking, citation fabrication, fabricated results), Kosmos/ScientistTwo/Zochi (closed).
+
+**Cross-cutting evidence that shaped v2**
+- Only 38 % of 24 runnable AI-scientist systems release seeds/traces or verify novelty (arXiv 2608.05179); MLR-Bench found ~80 % of agent outputs fabricated or flawed → trace logging, fixed seeds, novelty checks and reproduction gates from day one.
+- LLM judges anchor on prior scores even as metadata (arXiv 2608.25869, follow-ups 2604.16790, 2611.29829); **prompt-level "ignore the anchor" fails, structural isolation works** → blinding enforced in the message bus, not in prompts.
+- Three-LLM review panels disagree substantially (arXiv 2607.28631, ρ≈0.32) → use ≥2 reviewers from different model families.
+
+---
+
+## 2. Constraints and assumptions
+
+- **Open-source only.** Framework, serving, tracing, search, sandboxing, and model weights must all be open. External *free data APIs* (arXiv, OpenAlex, Semantic Scholar, Materials Project) are allowed as data sources; flagged where used.
+- **Host:** Windows 11. freephdlabor's pinned env is linux-64 and needs pdflatex. Plan assumes **WSL2 (Ubuntu 24.04) + Docker Desktop (WSL backend) + NVIDIA Container Toolkit**. All commands run inside WSL2.
+- **GPU:** unknown → three hardware tiers (§6); Phase 0 detects and picks.
+- **Domain:** default to computational/ML research. Safety agent and instrument layer become a pluggable `ExperimentBackend` so a lab/hardware domain can be added later.
+
+---
+
+## 3. Target architecture
+
+### 3.1 Agents (roles)
+
+| Agent | Origin | Responsibility | Context policy |
+|---|---|---|---|
+| **Manager / Router** | freephdlabor `ManagerAgent` (slimmed) | Routes messages between roles, enforces stage gates and budgets, maintains `exclusions.json`. Does *not* judge science. | Persistent per project |
+| **Proposer ×N** (default 5) | Paper §2; Co-Scientist Generation | Each independently generates a batch of hypotheses from task + exclusions + organisation memory. Never sees siblings. | Fresh per batch |
+| **Ranker** (new in v2) | Co-Scientist Ranking + Proximity | Dedups by mechanism (embeddings + LLM), then **pairwise Elo debates** between surviving proposals; passes a ranked shortlist to the PI. | Fresh per tournament |
+| **PI (Principal Investigator)** | Paper §2–3 | Accepts/rejects with written reasons (novelty, validity, significance, feasibility, testability), may reject the whole batch; develops theory/method; writes prediction locks; issues verdicts; owns the internal manuscript. | One persistent conversation per project |
+| **Literature agent** | freephdlabor search tools, **via MCP** (§4a) | Five closest works, `references.bib`, flags ideas lifted from published future-work sections (excluded by rule). | Fresh per request |
+| **Computational Researcher** | Paper §3; freephdlabor `ExperimentationAgent`; **runs in a Docker sandbox** | Independently re-derives claims, stress-tests, builds the digital twin, implements and runs experiments. Working dir persists. | Persistent working dir, fresh conversation per task |
+| **Feasibility Reviewer** | Paper §7 | Compute/data/time feasibility, separate from scientific review. | Fresh |
+| **Safety Gate** | Paper (safety agent) | Checks each experiment plan against `limits.yaml` (GPU-hours, disk, network, packages; later voltage/power). Sole publisher of `experiment.approved`. | Fresh; stateless |
+| **Writeup agent** | freephdlabor `WriteupAgent` | LaTeX manuscript; open-VLM figure check. | Persistent per project |
+| **Manuscript Reviewers ×2–3** | Paper §5; CycleReviewer/DeepReviewer weights | Receive **only** the PDF/tex. At least one reviewer from a **different model family** than the PI. Referee report + recommendation + confidence. | Fresh per round, bus-blinded |
+| **Proofreader** | freephdlabor | Typos / LaTeX QA. | Fresh |
+
+### 3.2 Communication model (decision: smolagents + custom SQLite bus)
+
+Framework alternatives were evaluated (LangGraph, AutoGen/AG2, Microsoft Agent Framework, CrewAI, CAMEL/OWL, OpenAI Agents SDK, Google ADK, Pydantic AI, LlamaIndex Workflows, MetaGPT, ChatDev, Letta, OpenHands). Verdict: **stay on smolagents for the per-agent loop; build a small bus; borrow designs, not frameworks.** Reasons: AutoGen is archived; AG2 broke its API at 1.0; CrewAI/ADK make custom visibility rules hard; A2A/AGNTCY/ANP are network protocols that are overkill for one machine; MetaGPT's role-subscribed message pool is the right *design* but the code is research-grade.
+
+Verified in smolagents source: a managed agent is invoked through `run(..., reset=True)`, so **sub-agents already get fresh context per delegation**, and there is **no peer channel** — workers are callable only by their manager. Hence the bus.
+
+Three channels, all logged and replayable:
+
+1. **Hierarchical delegation (kept)** — smolagents `managed_agents` for stage transitions.
+2. **Peer message bus (new)** — one SQLite file in WAL mode, `<workspace>/bus.sqlite`:
+   - Tables: `messages(id, ts, thread_id, sender_role, topic, kind, payload_json, visibility_scope)`, `claims(msg_id, worker, lease_until)`, `heartbeats(worker, last_seen)`, `artifacts(path, sha256, producer, created)`.
+   - Pub/sub by **topic** (MetaGPT pattern): `task.*`, `proposal.*`, `verdict.*`, `experiment.plan`, `experiment.approved`, `experiment.result`, `review.*`, `revision.*`, `status.*`.
+   - Tools on every agent: `SendMessage(topic|role, kind, body, attachments, thread_id=None)`, `ReadInbox(unread_only=True)`, `ReadThread(thread_id)`, `PostToBoard(topic, body)`, `ReadBoard(topic)`. Kinds: `question`, `answer`, `request_review`, `verdict`, `revision_request` (numbered changes, as in the paper), `status`.
+   - Agents drain their inbox at the start of each step via the existing `step_callbacks` hook, so a Computational Researcher can ask the PI a clarifying question mid-task without the Manager.
+   - **Isolation is enforced in the bus read path, never in prompts** (anchoring literature): Proposers subscribe only to `task.*`; a Reviewer is spawned per review with an empty inbox and the bus strips author identity, prior scores and discussion threads; the Safety Gate cannot be messaged by the role whose plan it judges; Proposer→Proposer sends are refused.
+   - Atomic claim with `UPDATE ... RETURNING`; the LLM call, not SQLite, is the bottleneck. Payloads are **A2A-shaped** (task id, status, artifacts, per-role Agent Card) so an [a2a-sdk](https://github.com/a2aproject/a2a-python) adapter is a thin layer later; a NATS JetStream backend slots in when moving to a cluster (subjects map 1:1 to topics).
+3. **Shared artefacts (kept + formalised)** — the workspace is the lab notebook: `exclusions.json`, `verdicts.jsonl`, `prediction_locks/<id>.json` + `.sha256`, `findings/` (Findings Memory incl. failures, from DeepScientist), `decisions.md`. The workspace is a **git repo auto-committed at every gate** (DeepScientist quest-per-repo; FAROS-style evidence history). Reviewers get a **read-only, filtered copy** containing only the artefact under review, because a shared `results/` folder would defeat blinding.
+
+### 3.3 Control loop (one project)
+
+```
+0. Human writes task.md + limits.yaml                          (HITL: required)
+1. Manager spawns N Proposers → batches of ideas                (parallel, isolated)
+2. Ranker: mechanism dedup → pairwise Elo tournament → shortlist
+3. PI verdict per proposal (JSON schema, guided decoding)
+   ├─ none accepted after K batches → Manager extends exclusions.json → 1
+   ├─ "revise" → proposal + full PI critique to a fresh Proposer (one hop only)
+   └─ accepted → 4
+4. Literature agent (MCP): 5 closest works; PI confirms novelty by mechanism
+5. Feasibility Reviewer (fresh) → pass/fail; fail → 3
+6. PI: theory/method + internal manuscript draft
+7. Computational Researcher independently verifies claims (reproduce / stress-test / twin)
+   └─ disagreement → PI↔CompRes thread on the bus until resolved or PI withdraws
+8. PI writes PREDICTION LOCK → hashed, git-committed, read-only
+9. Safety Gate approves plan against limits.yaml                 (HITL optional pause)
+10. Computational Researcher runs experiment in Docker → results + logs + seeds
+11. PI verdict: support | contradiction | inconclusive (criteria never relaxed post hoc;
+    protocol amendments → re-run; original verdict stays on record)
+12. Writeup → PDF; Proofreader
+13. 2–3 blinded Reviewers (≥1 different model family) → score ≥ threshold & no blockers → done
+    else numbered revision requests → 12 (max R rounds) → else archive as "inconclusive"
+14. Findings Memory updated (accepted, rejected and failed paths) → next project
+```
+
+Budgets and termination belong to the Manager/engine (max batches, revision rounds, GPU-hours, Elo stability), not to the PI.
+
+### 3.4 Memory and knowledge
+
+- Per-agent memory: keep `save_memory/resume_memory` for persistent roles.
+- Compaction: LLM summary with a small local model (replaces the deterministic summariser); keep raw step backups.
+- Organisation memory (continual mode): `findings/` + `exclusions.json` + a local vector index (Chroma or LanceDB, BGE-M3 / nomic-embed) over past proposals, verdicts, failures and papers; Proposers, Ranker and PI query it. Optional later: an ASI-Arch-style paper-RAG "cognition base".
+
+### 3.5 Human-in-the-loop
+
+- Keep the TCP interrupt (`interrupt` / `pause` → inject instruction).
+- Gate pauses configurable in `workflow.yaml` (e.g. `pause_before: [safety_gate, experiment_run, final_submit]`).
+- Phoenix for traces; FastAPI + HTMX page over `bus.sqlite` for threads, verdicts, and gate approvals.
+
+---
+
+## 4. Open-source stack
+
+| Layer | Choice | Notes |
+|---|---|---|
+| Agent framework | **smolagents** (Apache-2.0, v1.26) | Keep. `CodeAgent` sidesteps JSON tool-call parsers (tools are Python callables in generated code) — an advantage with local models. Use `executor_type="docker"`; never `additional_authorized_imports` on the host (NCC Group RCE finding). |
+| Experiment sandbox | smolagents Docker executor **or** [OpenHands Software Agent SDK](https://github.com/OpenHands/software-agent-sdk) (MIT, LiteLLM-based, Docker/K8s workspaces, documents Ollama/vLLM/SGLang, needs ≥22k context) as a separate worker behind the bus | Start with the smolagents executor (Phase 1); move the Computational Researcher to OpenHands in Phase 4 if long coding sessions need it. |
+| LLM gateway | **LiteLLM** | `hosted_vllm/...`, `ollama_chat/...`, `openai/...` + `api_base`. Its proxy also has an **MCP gateway** (one choke point for allow-lists/logging). |
+| Serving | **vLLM** (GPU, OpenAI-compatible, guided JSON) · **Ollama / llama.cpp** (dev, CPU) · SGLang optional | vLLM flags: `--enable-auto-tool-choice --tool-call-parser hermes|qwen3_xml|openai|deepseek_v3|llama3_json`, `--tool-strict-level function`; serve ≥32k, ideally 64k+ context. |
+| Reasoning models | **Qwen3** (32B, 30B-A3B, 235B-A22B), **DeepSeek-V3.x / R1**, **GLM-4.5**, **gpt-oss-120b/20b**, **Llama 3.3 70B**, **Kimi K2** | Open weights; mix families across roles (§6). Re-check latest releases in Phase 0. |
+| Coding models | **Qwen3-Coder** (30B-A3B / 480B-A35B), **DeepSeek-Coder-V2/V3** | Computational Researcher, tree search. |
+| Reviewer models | **CycleReviewer / DeepReviewer** (custom licence) as one reviewer; a general model from another family as the second | Avoid self-grading. |
+| Vision-language | **Qwen2.5-VL / Qwen3-VL** via vLLM | Figure/PDF checks. |
+| Embeddings / vector store | **BGE-M3** or **nomic-embed-text** · **ChromaDB** or **LanceDB** | Dedup, Proximity, organisation memory. |
+| Literature | **MCP servers** (§4a) over arXiv / OpenAlex / Semantic Scholar / PubMed · **SearXNG** self-hosted web search · **GROBID** PDF→structured text | S2/OpenAlex are external free services; the rest is local. |
+| Scientific tools | **ToolUniverse** in `--compact-mode` via MCP; domain servers (Materials Project `mp_api[mcp]`, RDKit/PubChem community servers) | Only for the Computational Researcher / Literature roles. |
+| Message bus | **SQLite (WAL)** custom, ~300 lines; later **NATS JetStream** | Avoid Redis (licence churn) and RabbitMQ (ops). Temporal/Hatchet only if cluster-scale retries are needed. |
+| Tracing | **Arize Phoenix** (wired) or **Langfuse** (self-hosted) | Bus messages exported as spans. |
+| LaTeX | **TeX Live** in WSL2 / writeup container | Remove hard-coded `/home/tl784/...` paths. |
+| Schemas / config | **pydantic** models for Verdict, PredictionLock, SafetyDecision, Message; YAML for `workflow.yaml`, `limits.yaml`, `.llm_config.yaml` | |
+| Dashboard | **FastAPI + HTMX** | Minimal. |
+| Evaluation | **AstaBench** (Apache-2.0, has an "open source & open weights" leaderboard category), **MLR-Bench** (MIT, MLR-Judge rubric), **PaperBench Code-Dev**, **DeepReview-Bench** for reviewer quality | See Phase 5. |
+
+### 4a. MCP — can we use it, and does it help?
+
+**Verdict: yes, narrowly — as the tool/data boundary for the Literature agent, the Computational Researcher's domain tools, and optionally LaTeX. Not as the agents' communication backbone, and not for the code sandbox.**
+
+Status (verified Dec 2026): MCP is governed by the Linux Foundation's Agentic AI Foundation; current spec **2026-07-28** is stateless (no session handshake), tools/list is cacheable, Tasks are an extension, and **Sampling, Roots and Logging are deprecated** (removable from 2027-07). Python SDK is MIT; the whole stack is open source. A2A has also joined the same foundation and is explicitly the agent↔agent layer; MCP maintainers' 2026 roadmap has no agent-messaging primitive.
+
+Where it helps here
+- **Decoupled, allow-listed tool surfaces per role.** `MCPClient([...]).get_tools()` in smolagents, then filter to ≤10–15 tools per agent (tool-count degradation is real for small models; RAG-MCP reports ~13 % → ~43 % accuracy with retrieval-filtered tools). Prefix names to avoid collisions; set `structured_output=True`.
+- **Literature access without writing scrapers**: see table below.
+- **Scientific databases** through ToolUniverse compact mode (4–5 discovery tools instead of 2,700).
+- **A natural safety-gate seam**: every external action passes through servers you run, log, sandbox and hash-pin.
+- **Future hardware domain**: early SiLA2/Opentrons MCP bridges exist (`labmcp-sila2`, tested only on simulators) — a plausible path for the paper's "experimentalist", not production-ready.
+
+Where it does not help
+- **Inter-agent messaging.** MCP is tool/resource-oriented; agent-as-MCP-server patterns relied on sampling/resumability features now deprecated. Use the SQLite bus (and A2A later).
+- **Code sandbox.** smolagents already has a Docker executor; `pydantic/mcp-run-python` (archived Jan 2026) and `e2b-dev/mcp-server` (archived Apr 2026) are dead.
+- **Proposers, PI, Rankers, Reviewers** get **no MCP servers** (or read-only literature only) — fewer tools, less injection surface, cleaner blinding.
+
+Recommended servers (community-maintained unless noted; pin versions)
+
+| Role | Server | Licence |
+|---|---|---|
+| Literature | [blazickjp/arxiv-mcp-server](https://github.com/blazickjp/arxiv-mcp-server) (search, download, read sections, citation graph) | Apache-2.0 |
+| Literature | [openags/paper-search-mcp](https://github.com/openags/paper-search-mcp) (arXiv, OpenAlex, S2, PubMed/PMC, bioRxiv, Crossref, OpenReview; keep its Sci-Hub connector disabled) | MIT |
+| Literature | [cyanheads/openalex-mcp-server](https://github.com/cyanheads/openalex-mcp-server) | Apache-2.0 |
+| Literature / Writeup | [54yyyu/zotero-mcp](https://github.com/54yyyu/zotero-mcp) for BibTeX | check repo |
+| Comp. Researcher | [datalayer/jupyter-mcp-server](https://github.com/datalayer/jupyter-mcp-server) against a Jupyter kernel *inside the sandbox* | BSD-3 |
+| Comp. Researcher | official `filesystem` + `git` servers from [modelcontextprotocol/servers](https://github.com/modelcontextprotocol/servers), scoped to the workspace; read-only for reviewers | MIT / Apache-2.0 |
+| Domain tools | [ToolUniverse](https://github.com/mims-harvard/ToolUniverse) `--compact-mode` | Apache-2.0 |
+| Domain tools | Materials Project `mp_api[mcp]` (free key); RDKit / PubChem community servers (*licences unverified*) | BSD / ? |
+| Writeup | a LaTeX MCP server (e.g. RobertoDure/mcp-latex-server, IBM context-forge latex) — or simply a smolagents tool calling `latexmk` | MIT / Apache-2.0 |
+
+Integration notes for smolagents + local models
+1. One `MCPClient` per role with an explicit allow-list; never pass a whole server's tool list.
+2. Run stdio servers in containers ([Docker MCP Gateway](https://github.com/docker/mcp-gateway), MIT, gives per-profile allow-lists, secrets, container-per-server) on the same Docker network as the sandbox; `cap_drop ALL`, egress only to the specific API hosts.
+3. **Hash-pin `tools/list`** at startup and refuse to start if any description changed (rug-pull defence).
+4. Pass every tool result through a sanitiser before it reaches the model: strip/flag imperative text, truncate, log to `agent_llm_calls.jsonl`.
+5. Pin `mcp`, `smolagents` and server versions (`uvx pkg==x.y.z`); expect SDK major bumps. *Unverified:* whether current smolagents speaks the 2026-07-28 stateless mode natively — check `smolagents/mcp_client.py` and the `mcpadapt` pin in Phase 0.
+
+Risks specific to MCP in a days-long autonomous run: tool poisoning via descriptions/results/error strings (OWASP MCP cheat sheet, CSA 2026 whitepaper); one poisoned abstract can steer a run; local models' susceptibility not separately measured (*assume higher*); confused deputy / key leakage (per-server keys, no shared env); supply chain (most science servers are single-maintainer).
+
+---
+
+## 5. Repository layout (fork of freephdlabor)
+
+```
+freephdlabor/
+  agents/
+    base_research_agent.py         # + inbox drain in step_callback, + fresh_context flag, + mcp allow-list
+    manager_agent.py               # slimmed to routing/budget/exclusions
+    proposer_agent.py              # NEW
+    ranker_agent.py                # NEW (dedup + Elo tournament; port from Kaimen Co-Scientist)
+    pi_agent.py                    # NEW
+    literature_agent.py            # NEW (MCP-backed)
+    computational_researcher.py    # renamed experimentation_agent + verification duties; Docker executor
+    feasibility_reviewer.py        # NEW
+    safety_gate.py                 # NEW
+    writeup_agent.py / reviewer_agent.py / proofreading_agent.py   # kept; reviewer blinded via bus
+    context_compaction.py          # LLM summariser option
+  bus/                             # NEW
+    store.py                       # SQLite WAL schema, claims/leases, visibility rules, A2A-shaped payloads
+    tools.py                       # SendMessage / ReadInbox / ReadThread / PostToBoard / ReadBoard
+    schemas.py                     # pydantic: Message, Verdict, PredictionLock, SafetyDecision, Finding
+    backends/{sqlite,nats}.py      # NATS later
+  mcp/                             # NEW
+    clients.py                     # per-role MCPClient factories with allow-lists + tools/list hash pinning
+    sanitizer.py                   # tool-result sanitiser
+  toolkits/
+    prediction_lock_tool.py        # NEW: write + sha256 + git commit + chmod read-only
+    exclusions_tool.py             # NEW
+    findings_memory.py             # NEW: DeepScientist-style, incl. failures; vector index
+    sandbox/docker_runner.py       # NEW: RunExperimentTool inside a container with limits.yaml
+    writeup/vlm_backend.py         # NEW: open VLM via vLLM
+  llm/model_factory.py             # replaces utils.create_model: provider/api_base/ctx/family per role
+  prompts/                         # one *_instructions.py per role, written from paper §1–§7 + Co-Scientist
+  workflow/engine.py + workflow.yaml   # §3.3 as data; gates, budgets, pause points
+external_tools/run_experiment_tool/  # AI-Scientist-v2: llm.py/vlm.py → OpenAI-compatible local endpoints
+configs/ .llm_config.yaml · limits.yaml · mcp_servers.yaml · hardware_tiers/{a,b,c}.yaml
+docker/  Dockerfile.agents · Dockerfile.experiment · Dockerfile.writeup · compose.yaml
+         (vllm, phoenix, searxng, chroma, mcp-gateway, jupyter-sandbox)
+dashboard/                          # FastAPI + HTMX over bus.sqlite
+eval/                               # AstaBench / MLR-Bench harness, egress audit
+tests/                              # bus isolation, lock hashing, schema validation, model routing, MCP pinning
+```
+
+---
+
+## 6. Hardware tiers and model assignment
+
+| Tier | Hardware | Serving | Manager / Ranker | PI | Proposers | Comp. Researcher / code | Reviewers | VLM |
+|---|---|---|---|---|---|---|---|---|
+| **C – dev** | No/low GPU | Ollama | Qwen3-8B | Qwen3-14B | Qwen3-8B (varied temps) | Qwen3-Coder-30B-A3B (Q4) or Qwen3-8B | DeepReviewer-7B + Llama-3.x-8B | Qwen2.5-VL-3B |
+| **A – single 24 GB** | RTX 3090/4090 | vLLM (AWQ) | Qwen3-30B-A3B | Qwen3-32B-AWQ | Qwen3-30B-A3B | Qwen3-Coder-30B-A3B | DeepReviewer-14B + gpt-oss-20b | Qwen2.5-VL-7B |
+| **B – server ≥80 GB** | A100/H100, multi-GPU | vLLM TP | Qwen3-30B-A3B | Qwen3-235B-A22B or DeepSeek-V3.x | Qwen3-235B-A22B | Qwen3-Coder-480B-A35B / DeepSeek-V3.x | CycleReviewer-70B + GLM-4.5 or gpt-oss-120b | Qwen3-VL |
+
+Rule: PI and at least one Reviewer come from **different model families**. Tier C is for plumbing only; research quality needs A or B.
+
+---
+
+## 7. Phased implementation
+
+### Phase 0 — Environment (1–2 days)
+- WSL2 Ubuntu 24.04, Docker Desktop (WSL backend), NVIDIA Container Toolkit, TeX Live, Python 3.11.
+- Detect GPU → tier; `compose.yaml` with vLLM or Ollama, Phoenix, SearXNG, Chroma, Docker MCP Gateway.
+- Pull models; smoke-test each endpoint with LiteLLM and a JSON-schema-constrained prompt; confirm vLLM tool-call parser per model.
+- Check smolagents `MCPClient` against the 2026-07-28 stateless spec with one literature server.
+- **Done when:** every role in `.llm_config.yaml` answers a schema-constrained prompt from a local endpoint, and one MCP tool call round-trips through smolagents.
+
+### Phase 1 — freephdlabor on open models, end to end (≈1 week)
+1. `utils.create_model` → `llm/model_factory.py`: per-role `provider`, `model`, `api_base`, `context_length`, `family`; map `vllm → hosted_vllm/`, `ollama → ollama_chat/`. Fix the argparse-default-override bug.
+2. `context_compaction.py`: limits from config.
+3. AI-Scientist `llm.py` / `vlm.py`: OpenAI-compatible branch from `OPENAI_BASE_URL` instead of `ValueError`.
+4. `vlm_backend.py`: open VLM for `VLMDocumentAnalysisTool`.
+5. Switch `ExperimentationAgent` to `executor_type="docker"`; `latex_compiler_tool.py` drop hard-coded paths; `environment.yml` → `pyproject.toml`; delete committed `.env`, add `.env.example`.
+6. Replace Serper with SearXNG; add the Literature agent's MCP client with arxiv + paper-search servers, allow-listed and hash-pinned.
+- **Done when:** `launch_multiagent.py --task "<small ML task>"` yields a compiled PDF with **no proprietary keys set**, and the egress log shows only local endpoints + arXiv/S2/OpenAlex.
+
+### Phase 2 — Scientific safeguards + tournament (≈2–3 weeks)
+1. `bus/schemas.py`: `Verdict`, `PredictionLock`, `SafetyDecision`, `Finding`.
+2. Proposer pool (N isolated runs); **Ranker** ported from Kaimen Co-Scientist (mechanism dedup via embeddings, pairwise Elo debates, stability-based termination).
+3. `PIAgent` with guided-decoding verdicts; batch rejection; exclusion growth after K no-accept batches; one-hop revision.
+4. `FeasibilityReviewer`, `SafetyGate` + `limits.yaml`, `prediction_lock_tool` (hash + commit + read-only), support/contradiction/inconclusive verdicts with "criteria never relaxed" enforced by the engine.
+5. Reviewers: fresh instance, artefact-only input, one from a different family (DeepReviewer/CycleReviewer where licence permits).
+6. `workflow/engine.py` + `workflow.yaml` encode §3.3; Manager prompt shrinks to routing.
+- **Done when:** on a seeded "bad idea" task the system rejects ≥1 full batch with reasons and extends exclusions; a tampered lock is caught by hash mismatch; Elo ranking is stable across two runs with fixed seeds.
+
+### Phase 3 — Peer communication bus (≈1–2 weeks)
+1. `bus/store.py` (WAL, atomic claims, leases, dead-letter, heartbeats, visibility scopes) + `bus/tools.py` on every agent; inbox drain in `BaseResearchAgent`.
+2. Threaded PI↔Computational Researcher disagreement protocol; numbered Reviewer→Writeup revision requests.
+3. Blinding: reviewer read-only filtered artefact copy; author/score stripping in the read path.
+4. Bus messages exported as Phoenix spans; dashboard thread view.
+- **Done when:** a CompRes agent asks the PI a question mid-experiment, gets an answer, and continues with no Manager involvement; a Proposer→Proposer send and a Reviewer read of `proposal.*` are refused (tests).
+
+### Phase 4 — Persistent organisation / continual mode (≈2–3 weeks)
+1. Multi-process mode: each persistent role is a worker with a heartbeat draining its inbox (Paperclip/Clawe pattern); optional OpenHands worker for the Computational Researcher.
+2. Findings Memory + vector index; Proposers/Ranker/PI query it; failures stored, not just wins.
+3. LLM compaction; git auto-commit at gates; `knowledge/` promoted across projects.
+4. Dashboard gate approvals; A2A adapter stub over the bus (payloads already A2A-shaped).
+- **Done when:** two consecutive projects run unattended, the second's Proposers avoid the first's rejected mechanisms, and a human approves the Safety gate from the dashboard.
+
+### Phase 5 — Domain customisation and evaluation (ongoing)
+1. `ExperimentBackend` interface: `ml_treesearch`, `python_script`, `simulation`, stub `instrument` (Safety limits become physical; SiLA2 MCP bridges as the eventual path).
+2. Evaluation harness: AstaBench subset (literature, code, discovery tasks) and MLR-Bench with MLR-Judge; reviewer quality on DeepReview-Bench; internal metrics: proposals per acceptance, % inconclusive, reproduction pass rate, GPU-hours per paper, egress audit; **ablations**: ±exclusions, ±blinded reviewers, ±Elo ranking, single-family vs mixed-family roles.
+3. Prompt refinement from local `agent_llm_calls.jsonl` (freephdlabor's analysis-command pattern, re-targeted).
+
+---
+
+## 8. Risks and mitigations
+
+| Risk | Mitigation |
+|---|---|
+| Mid-size open models drift in long ReAct loops | Short stage-scoped tasks; guided-decoding JSON; engine-enforced gates; fresh contexts for judgement roles; ≥32B for tool-heavy roles |
+| Self-confirmation / review-score hacking | Different model families for PI vs Reviewers; blinding in the bus read path; open-weight reviewer models |
+| Fabricated results (MLR-Bench ~80 %) | Reproduction gate before any claim; fixed seeds; prediction lock; raw logs attached to verdicts |
+| Generated code harms the host | Docker executor, no network by default, `limits.yaml`, Safety Gate; never host-side `additional_authorized_imports` |
+| MCP tool poisoning / rug pull | Allow-lists, hash-pinned `tools/list`, sanitiser, containerised servers, version pins |
+| Tool sprawl for small models | ≤10–15 tools per role; ToolUniverse compact mode; no tools for judgement roles |
+| Context limits (32k–128k locally) | LLM compaction, artefacts as files, retrieval over workspace |
+| Idea homogeneity (paper: 52/56 proposals in rejected families) | Exclusions, Proximity/Elo, temperature/persona diversity, Findings Memory of past rejections |
+| Licence contamination | Vendor only Apache/MIT code (Kaimen Co-Scientist, DeepScientist ideas, ASI-Arch design); treat CycleReviewer weights per their licence; avoid GPL/NC/Commons-Clause code |
+| SQLite is single-host | Bus interface abstracts the backend; NATS JetStream when clustering |
+| Upstream drift (smolagents small team; MCP SDK churn) | Pin versions; tests for bus, locks, routing, MCP pinning |
+| "Open-source only" leakage | Egress allow-list in compose; CI test failing on any `api.openai.com` / `anthropic.com` host in LiteLLM logs |
+
+---
+
+## 9. Decisions needed from you before Phase 0
+
+1. **Hardware:** which GPU(s) locally, any server/cluster? (picks the tier)
+2. **Domain:** ML/computational research first (default), or a specific science domain with data/simulators?
+3. **Experiments:** code-only sandbox, or will a real instrument/lab API ever be in the loop?
+4. **Reviewer model licence:** are you fine using CycleReviewer/DeepReviewer weights under their custom licence, or should both reviewers be general open-weight models?
+5. **Where to work:** a folder for the fork.
+
+---
+
+## 10. Source list (beyond your three links)
+
+Systems: Kaimen-Inc/Co-Scientist · ResearAI/DeepScientist (arXiv 2509.26603) · GAIR-NLP/ASI-Arch (2507.18074) · InternScience/SageAgent (2505.16938, 2602.08990) · zhu-minjun/Researcher (2411.00816, 2503.08569) · mims-harvard/ToolUniverse (2509.23426) · HKUDS/AI-Researcher (2505.18705) · Denario-AI/Denario (2510.26887) · Future-House/robin (2505.13400) · AgentRxiv (2503.18102) · Jr. AI Scientist (2511.04583).
+Evidence: Verification Gap survey (2608.05179) · judge anchoring (2608.25869, 2604.16790, 2611.29829) · 3-LLM review disagreement (2607.28631) · MLR-Bench (2505.19955) · AstaBench (2510.21652) · PaperBench (2504.01848) · "A Survey of AI Scientists" (2510.23045) · "AI-Research Agents in the Wild" (2609.11975) · awesome-ai-auto-research (worldbench).
+Frameworks/protocols: smolagents · LangGraph multi-agent docs · microsoft/agent-framework · ag2ai/ag2 · OpenHands/software-agent-sdk · a2aproject/a2a-python (spec 1.0) · MetaGPT (2308.00352) · Paperclip · Clawe · OpenAgents · NATS vs RabbitMQ · SimpleBroker/djobs (SQLite queues).
+MCP: modelcontextprotocol.io spec 2026-07-28 + deprecations + 2026 roadmap · Linux Foundation AAIF announcement · smolagents tools tutorial · vLLM tool-calling docs · Docker local-LLM tool-calling eval · a2a-protocol.org "A2A and MCP" · OWASP MCP cheat sheet · CSA MCP security whitepaper (2026) · RAG-MCP · docker/mcp-gateway · server repos listed in §4a.
+
+---
+
+## 11. Changes from v1
+
+- Added **Ranker** role with mechanism dedup + pairwise Elo tournament (from the open Co-Scientist re-implementation).
+- Added **Findings Memory** incl. failed paths and **git-per-project** auditing (DeepScientist); workspace is a git repo.
+- Communication decision made explicit: smolagents loop + **custom SQLite bus with topic pub/sub and bus-enforced visibility**, A2A-shaped payloads, NATS as the cluster backend; frameworks evaluated and rejected listed in §3.2.
+- **MCP section (§4a)** with a verdict, per-role server table, integration and security notes; MCP added to Literature and Computational Researcher roles only.
+- Reviewers must span **two model families**; open-weight reviewer models (CycleReviewer/DeepReviewer) added with a licence caveat.
+- Sandbox: smolagents Docker executor from Phase 1; OpenHands SDK as the Phase 4 option.
+- Evaluation: AstaBench, MLR-Bench, PaperBench, DeepReview-Bench named; ablation list extended.
+- Licence screening added to risks; ranked shortlist of reusable codebases in §1.2.
+
+---
+
+## 12. Status log
+
+### 2026-12-04 — Phase 0/1 in progress (branch `feat/open-source-models`)
+
+Done
+- Fork cloned into `Research_Agent/`; Python 3.12 venv with smolagents 1.26, LiteLLM 1.112, openai 3.x.
+- **Model layer rewritten**: `freephdlabor/model_factory.py` builds per-role `LiteLLMModel`s from `configs/llm/<profile>.yaml`
+  (endpoints: ollama / vllm / openai_compatible; `open_only: true` refuses proprietary names, with `gpt-oss`/`gpt-neo` exempt).
+  Legacy router moved to `freephdlabor/legacy_models.py`. `.llm_config.yaml` now only points at a profile.
+- Profiles: `dev` (CPU, Ollama `qwen3:4b-instruct` + `qwen2.5vl:3b`), `v100-ollama`, `v100-vllm`.
+- Launcher: `--profile`, `--no-log-redirect`, `--phoenix`, UTF-8 console, CLI override bug fixed, Phoenix optional.
+- **AI-Scientist-v2 subprocess** talks to any OpenAI-compatible server: `ai_scientist/local_models.py`,
+  `treesearch/backend/backend_local.py` (forced tool-call → JSON-mode fallback with schema validation), router patched,
+  `gpt-4o` hard-codes in `journal.py` / `log_summarization.py` routed to the feedback/report model, `anthropic` optional.
+- VLM path (`freephdlabor/llm.py`, `vlm_document_analysis_tool.py`) uses the profile's local VLM endpoint.
+- OpenDeepSearch: SearXNG auto-selected when `SEARXNG_INSTANCE_URL` is set; summariser model routed to the local endpoint;
+  fastText quality classifier made optional (no Windows wheel).
+- LaTeX binaries found via PATH / `PDFLATEX_BIN` / `BIBTEX_BIN` (hard-coded user paths removed).
+- Docker executor hook for worker agents (`interpreters/docker_workspace_executor.py`, `docker/Dockerfile.agent-kernel`);
+  manager stays local (smolagents limitation).
+- `.env` untracked; `.env.example`; `pyproject.toml`; `docker/compose.v100.yaml`; `docs/DEPLOY_V100.md`; `scripts/smoke_models.py`.
+- `web_search` tool is now lazy: without `SEARXNG_INSTANCE_URL` (or a Serper key) agents still construct and the tool
+  reports itself unavailable; Infinity reranker endpoint configurable via `INFINITY_EMBEDDING_URL`.
+- Missing optional authorized imports (e.g. `sklearn`) are dropped with a warning instead of failing agent construction
+  (smolagents >= 1.20 checks installation); `seaborn`/`scipy` added to `pyproject.toml`.
+- Tests: `tests/` (21 passing) cover factory routing, open-only policy, profiles, local backend fallback paths, lazy search tool.
+- Live check: dev profile smoke test answered from local Ollama for the agent path, the experiment-subprocess path and the VLM.
+- Full agent tree imports on Windows; `scripts/tiny_run.py` builds the 7-agent system and runs the manager on a file task.
+  Verified 2026-12-04 on the dev profile: manager wrote and listed the file in one step (291 s on CPU with qwen3:4b-instruct).
+
+Findings worth keeping
+- Ollama + Qwen3 *thinking* variants return empty `content` when `max_tokens` is small (reasoning consumes the budget);
+  `reasoning_effort: none` via LiteLLM breaks the split. Use `qwen3:*-instruct` for tool-heavy roles, or keep ≥4k max_tokens.
+- smolagents 1.26 refuses remote executors (Docker) for agents with `managed_agents` → Docker applies to workers only.
+- Upstream imports pull heavy optional deps at module import (crawl4ai, fasttext, camel, vllm); vllm/fasttext are not
+  installable on Windows and are now guarded or unused.
+
+Next (Phase 1 remainder)
+- Wrap `RunExperimentTool`'s subprocess in a GPU container (`toolkits/sandbox/docker_runner.py`).
+- First real run on the V100 server with `v100-ollama`, then egress audit.

@@ -2,101 +2,107 @@
 Args for system initialization
 """
 import argparse
-from .utils import AVAILABLE_MODELS
 
-def parse_arguments():
+
+def parse_arguments(argv=None):
     """Parse command line arguments."""
     parser = argparse.ArgumentParser(
-        description="Smolagents Research System - Multi-Agent AI Research Automation",
+        description="freephdlabor (open-source-only fork) - Multi-Agent AI Research Automation",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  # Create new workspace (uses default: gpt-5.6 with high reasoning effort)
+  # Run with the default profile from .llm_config.yaml (configs/llm/dev.yaml)
   python launch_multiagent.py --task "Research transformer attention mechanisms"
 
+  # Pick another profile (configs/llm/v100-vllm.yaml) and keep console output
+  python launch_multiagent.py --profile v100-vllm --no-log-redirect --task "..."
+
+  # Override the model for every role (must be served by the profile's default endpoint)
+  python launch_multiagent.py --model qwen3:14b --task "..."
 
   # Resume from existing workspace
-  python launch_multiagent.py --resume results/freephdlabor_20250929_143022/ --model claude-opus-5
-  python launch_multiagent.py --resume results/freephdlabor_20250929_143022/ --task "Continue writing the conclusion section"
-        """
+  python launch_multiagent.py --resume results/freephdlabor_20250929_143022/ --task "Continue writing the conclusion"
+        """,
+    )
+
+    parser.add_argument(
+        "--profile",
+        type=str,
+        default=None,
+        help="LLM profile name (configs/llm/<name>.yaml) or path. Default: profile in .llm_config.yaml, else 'dev'.",
+    )
+
+    parser.add_argument(
+        "--llm-config",
+        type=str,
+        default=None,
+        help="Path to the LLM config entry file (default .llm_config.yaml).",
     )
 
     parser.add_argument(
         "--model",
         type=str,
-        choices=AVAILABLE_MODELS,
-        default="gpt-5.6",
-        help="LLM model to use for all agents"
+        default=None,
+        help="Override the model name for ALL roles (served by the profile's default endpoint).",
     )
 
     parser.add_argument(
         "--interpreter",
         type=str,
         default="python",
-        help="Python interpreter path for experiment execution"
+        help="Python interpreter path for experiment execution",
     )
-    
+
+    parser.add_argument("--debug", action="store_true", help="Enable debug logging (incl. LiteLLM debug)")
+
     parser.add_argument(
-        "--debug",
+        "--no-log-redirect",
         action="store_true",
-        help="Enable debug logging"
-    )
-    
-    # GPT-5 specific parameters
-    parser.add_argument(
-        "--reasoning-effort",
-        type=str,
-        choices=["minimal", "low", "medium", "high"],
-        default="high",
-        help="GPT-5 reasoning effort level (controls thinking depth)"
-    )
-    
-    parser.add_argument(
-        "--verbosity",
-        type=str,
-        choices=["low", "medium", "high"], 
-        default="medium",
-        help="GPT-5 verbosity level (controls response detail)"
+        help="Keep stdout/stderr on the console instead of redirecting to logs/*.out|.err",
     )
 
     parser.add_argument(
-        "--callback_host",
-        type=str,
-        default="127.0.0.1",
-        help="Host for the callback server"
+        "--phoenix",
+        action="store_true",
+        help="Enable Arize Phoenix tracing (also enabled when PHOENIX_COLLECTOR_ENDPOINT is set)",
     )
 
+    # Legacy GPT-5 parameters (only meaningful with open_only: false)
+    parser.add_argument("--reasoning-effort", type=str, choices=["minimal", "low", "medium", "high"], default=None)
+    parser.add_argument("--verbosity", type=str, choices=["low", "medium", "high"], default=None)
+
     parser.add_argument(
-        "--callback_port",
-        type=int,
-        default=5001,
-        help="Port for the callback server"
+        "--callback-host", "--callback_host", dest="callback_host",
+        type=str, default="127.0.0.1", help="Host for the human-interrupt callback server",
+    )
+    parser.add_argument(
+        "--callback-port", "--callback_port", dest="callback_port",
+        type=int, default=5001, help="Port for the human-interrupt callback server",
     )
 
     parser.add_argument(
         "--enable-planning",
         action="store_true",
-        help="Enable planning feature for research agents (creates systematic step-by-step plans)"
+        help="Enable planning feature for research agents (creates systematic step-by-step plans)",
     )
 
     parser.add_argument(
         "--planning-interval",
         type=int,
         default=3,
-        help="Interval for planning steps (e.g., 3 = replan every 3 steps). Only used if --enable-planning is set."
+        help="Interval for planning steps (e.g., 3 = replan every 3 steps). Only used if --enable-planning is set.",
     )
 
     parser.add_argument(
         "--resume",
         type=str,
-        help="Resume from an existing workspace directory (e.g., results/20250128_143022_task_name/). "
-             "If specified, will continue from the existing workspace instead of creating a new one."
+        help="Resume from an existing workspace directory (e.g., results/freephdlabor_20250128_143022/).",
     )
 
     parser.add_argument(
         "--task",
         type=str,
-        help="The research task description to be carried out by the multiagent system. Can be used with --resume to tell the system to continue working on a previous task."
+        help="The research task description. Can be used with --resume to continue a previous task.",
     )
 
-    return parser.parse_args()
+    return parser.parse_args(argv)

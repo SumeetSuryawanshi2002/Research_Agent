@@ -1,0 +1,38 @@
+# Development profile: CPU-only laptop, Ollama, small open models.
+# Purpose: exercise the plumbing (agents, tools, bus, gates). Not for research quality.
+open_only: true
+executor: local          # switch to "docker" once Docker Desktop is running
+
+endpoints:
+  ollama:
+    provider: ollama
+    api_base: http://127.0.0.1:11434
+
+roles:
+  default:
+    endpoint: ollama
+    model: qwen3:4b-instruct   # non-thinking variant: reliable tool/code output on CPU; use qwen3:4b for reasoning tests
+    context_length: 32768
+    max_tokens: 4096
+    temperature: 0.6
+    family: qwen
+  # Role overrides (all inherit from default). Keep them identical on CPU to share one loaded model.
+  manager: {}
+  ideation: {}
+  experimentation: {}
+  resource_preparation: {}
+  writeup: {}
+  reviewer: {}
+  proofreading: {}
+
+vlm:
+  endpoint: ollama
+  model: qwen2.5vl:3b     # `ollama pull qwen2.5vl:3b`
+  max_tokens: 2048
+
+run_experiment_tool:
+  endpoint: ollama
+  code_model: qwen3:4b-instruct
+  feedback_model: qwen3:4b-instruct
+  vlm_model: qwen2.5vl:3b
+  report_model: qwen3:4b-instruct

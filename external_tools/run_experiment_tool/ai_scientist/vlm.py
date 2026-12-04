@@ -6,6 +6,7 @@ import backoff
 import openai
 from PIL import Image
 from ai_scientist.utils.token_tracker import track_token_usage
+from ai_scientist.local_models import is_local_model, local_client, strip_local_prefix
 
 MAX_NUM_TOKENS = 4096
 
@@ -42,6 +43,13 @@ def encode_image_to_base64(image_path: str) -> str:
 
 @track_token_usage
 def make_llm_call(client, model, temperature, system_message, prompt):
+    if is_local_model(model):
+        return client.chat.completions.create(
+            model=strip_local_prefix(model),
+            messages=[{"role": "system", "content": system_message}, *prompt],
+            temperature=temperature,
+            max_tokens=MAX_NUM_TOKENS,
+        )
     if "gpt" in model:
         return client.chat.completions.create(
             model=model,
@@ -72,6 +80,13 @@ def make_llm_call(client, model, temperature, system_message, prompt):
 
 @track_token_usage
 def make_vlm_call(client, model, temperature, system_message, prompt):
+    if is_local_model(model):
+        return client.chat.completions.create(
+            model=strip_local_prefix(model),
+            messages=[{"role": "system", "content": system_message}, *prompt],
+            temperature=temperature,
+            max_tokens=MAX_NUM_TOKENS,
+        )
     if "gpt" in model:
         return client.chat.completions.create(
             model=model,
@@ -112,7 +127,7 @@ def get_response_from_vlm(
     if msg_history is None:
         msg_history = []
 
-    if model in AVAILABLE_VLMS:
+    if model in AVAILABLE_VLMS or is_local_model(model):
         # Convert single image path to list for consistent handling
         if isinstance(image_paths, str):
             image_paths = [image_paths]
@@ -162,6 +177,8 @@ def get_response_from_vlm(
 
 def create_client(model: str) -> tuple[Any, str]:
     """Create client for vision-language model."""
+    if is_local_model(model):
+        return local_client(), strip_local_prefix(model)
     if model in [
         "gpt-4o-2024-05-13",
         "gpt-4o-2024-08-06",
@@ -241,7 +258,7 @@ def get_batch_responses_from_vlm(
     if msg_history is None:
         msg_history = []
 
-    if model in [
+    if is_local_model(model) or model in [
         "gpt-4o-2024-05-13",
         "gpt-4o-2024-08-06",
         "gpt-4o-2024-11-20",

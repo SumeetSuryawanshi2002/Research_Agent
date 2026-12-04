@@ -1,5 +1,12 @@
 import os
-from . import backend_anthropic, backend_openai
+from . import backend_openai, backend_local
+
+try:
+    from . import backend_anthropic
+except ImportError:  # anthropic optional in the open-source-only fork
+    backend_anthropic = None
+
+from ai_scientist.local_models import is_local_model
 from .utils import FunctionSpec, OutputType, PromptType, compile_prompt_to_md
 
 
@@ -34,7 +41,9 @@ def query(
     }
 
     # Handle models with different API requirements
-    if model.startswith("o1"):
+    if is_local_model(model):
+        model_kwargs["max_tokens"] = max_tokens
+    elif model.startswith("o1"):
         # o1 models: Don't support system messages (beta limitations)
         # ref: https://platform.openai.com/docs/guides/reasoning/beta-limitations
         if system_message and user_message is None:
@@ -59,7 +68,14 @@ def query(
     else:
         model_kwargs["max_tokens"] = max_tokens
 
-    query_func = backend_anthropic.query if "claude-" in model else backend_openai.query
+    if is_local_model(model):
+        query_func = backend_local.query
+    elif "claude-" in model:
+        if backend_anthropic is None:
+            raise ValueError("anthropic backend unavailable (package not installed).")
+        query_func = backend_anthropic.query
+    else:
+        query_func = backend_openai.query
     output, req_time, in_tok_count, out_tok_count, info = query_func(
         system_message=compile_prompt_to_md(system_message) if system_message else None,
         user_message=compile_prompt_to_md(user_message) if user_message else None,

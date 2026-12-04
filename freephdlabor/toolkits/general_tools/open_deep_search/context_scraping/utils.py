@@ -1,11 +1,43 @@
 import re
 from typing import List, Tuple
-import fasttext
-from huggingface_hub import hf_hub_download
 import wikipediaapi
 
-# Load the model
-model = fasttext.load_model(hf_hub_download("kenhktsui/llm-data-textbook-quality-fasttext-classifer-v2", "model.bin"))
+# The fastText quality classifier is optional: fasttext has no Windows wheels and the model is
+# downloaded from the HF hub. Load lazily; without it, every paragraph gets a neutral score.
+_fasttext_model = None
+_fasttext_tried = False
+
+
+def _get_quality_model():
+    global _fasttext_model, _fasttext_tried
+    if _fasttext_tried:
+        return _fasttext_model
+    _fasttext_tried = True
+    try:
+        import fasttext
+        from huggingface_hub import hf_hub_download
+
+        _fasttext_model = fasttext.load_model(
+            hf_hub_download("kenhktsui/llm-data-textbook-quality-fasttext-classifer-v2", "model.bin")
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"[open_deep_search] fastText quality classifier unavailable ({exc}); skipping quality filtering")
+        _fasttext_model = None
+    return _fasttext_model
+
+
+class _LazyModel:
+    """Proxy so existing `model.predict(...)` call sites keep working."""
+
+    def predict(self, *args, **kwargs):
+        m = _get_quality_model()
+        if m is None:
+            # mimic fasttext output: label list + probability array for a neutral "high quality" guess
+            return (["__label__High"],), [[1.0]]
+        return m.predict(*args, **kwargs)
+
+
+model = _LazyModel()
 
 def clean_markdown_links(text: str, min_quality_score: float = 0.2) -> Tuple[str, float]:
     """

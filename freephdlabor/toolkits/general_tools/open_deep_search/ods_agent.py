@@ -147,11 +147,16 @@ class OpenDeepSearchAgent:
             {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {query}"}
         ]
         # Get completion from LLM
+        extra = {}
+        if os.getenv("LITELLM_SEARCH_API_BASE"):
+            extra["api_base"] = os.getenv("LITELLM_SEARCH_API_BASE")
+            extra["api_key"] = os.getenv("LITELLM_SEARCH_API_KEY", "EMPTY")
         response = completion(
             model=self.model,
             messages=messages,
             temperature=self.temperature,
-            top_p=self.top_p
+            top_p=self.top_p,
+            **extra,
         )
 
         return response.choices[0].message.content

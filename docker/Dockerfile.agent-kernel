@@ -1,0 +1,7 @@
+# Jupyter kernel image used by smolagents' DockerExecutor for worker agents (executor: docker).
+# Extend the pip line with whatever the agent tools import inside the sandbox.
+FROM python:3.12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends git build-essential && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir jupyter_kernel_gateway ipykernel numpy pandas matplotlib pyyaml requests pillow
+EXPOSE 8888
+CMD ["jupyter", "kernelgateway", "--KernelGatewayApp.ip=0.0.0.0", "--KernelGatewayApp.port=8888", "--KernelGatewayApp.allow_origin=*"]

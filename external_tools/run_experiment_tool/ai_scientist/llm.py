@@ -4,9 +4,17 @@ import re
 from typing import Any
 from ai_scientist.utils.token_tracker import track_token_usage
 
-import anthropic
 import backoff
 import openai
+
+try:
+    import anthropic
+    _ANTHROPIC_RETRY = (anthropic.RateLimitError,)
+except ImportError:  # anthropic is optional in the open-source-only fork
+    anthropic = None
+    _ANTHROPIC_RETRY = ()
+
+from ai_scientist.local_models import is_local_model, local_client, chat as local_chat
 
 MAX_NUM_TOKENS = 4096
 
@@ -84,7 +92,7 @@ AVAILABLE_LLMS = [
         openai.RateLimitError,
         openai.APITimeoutError,
         openai.InternalServerError,
-        anthropic.RateLimitError,
+        *_ANTHROPIC_RETRY,
     ),
 )
 @track_token_usage
@@ -102,7 +110,13 @@ def get_batch_responses_from_llm(
     if msg_history is None:
         msg_history = []
 
-    if "gpt" in model:
+    if is_local_model(model):
+        new_msg_history = msg_history + [{"role": "user", "content": msg}]
+        content = local_chat(client, model, system_message, new_msg_history, temperature=temperature, max_tokens=MAX_NUM_TOKENS, n=n_responses)
+        new_msg_history = [
+            new_msg_history + [{"role": "assistant", "content": c}] for c in content
+        ]
+    elif "gpt" in model:
         new_msg_history = msg_history + [{"role": "user", "content": msg}]
         response = client.chat.completions.create(
             model=model,
@@ -184,6 +198,14 @@ def get_batch_responses_from_llm(
 
 @track_token_usage
 def make_llm_call(client, model, temperature, system_message, prompt):
+    if is_local_model(model):
+        from ai_scientist.local_models import strip_local_prefix
+        return client.chat.completions.create(
+            model=strip_local_prefix(model),
+            messages=[{"role": "system", "content": system_message}, *prompt],
+            temperature=temperature,
+            max_tokens=MAX_NUM_TOKENS,
+        )
     if "gpt" in model:
         return client.chat.completions.create(
             model=model,
@@ -219,7 +241,7 @@ def make_llm_call(client, model, temperature, system_message, prompt):
         openai.RateLimitError,
         openai.APITimeoutError,
         openai.InternalServerError,
-        anthropic.RateLimitError,
+        *_ANTHROPIC_RETRY,
     ),
 )
 def get_response_from_llm(
@@ -235,7 +257,11 @@ def get_response_from_llm(
     if msg_history is None:
         msg_history = []
 
-    if "claude" in model:
+    if is_local_model(model):
+        new_msg_history = msg_history + [{"role": "user", "content": msg}]
+        content = local_chat(client, model, system_message, new_msg_history, temperature=temperature, max_tokens=MAX_NUM_TOKENS, n=1)[0]
+        new_msg_history = new_msg_history + [{"role": "assistant", "content": content}]
+    elif "claude" in model:
         new_msg_history = msg_history + [
             {
                 "role": "user",
@@ -406,6 +432,12 @@ def extract_json_between_markers(llm_output: str) -> dict | None:
 
 
 def create_client(model) -> tuple[Any, str]:
+    if is_local_model(model):
+        from ai_scientist.local_models import strip_local_prefix, api_base
+        print(f"Using local OpenAI-compatible server {api_base()} with model {model}.")
+        return local_client(), strip_local_prefix(model)
+    if anthropic is None and ("claude" in model):
+        raise ValueError("anthropic package not installed (open-source-only fork).")
     if model.startswith("claude-"):
         print(f"Using Anthropic API with model {model}.")
         return anthropic.Anthropic(), model

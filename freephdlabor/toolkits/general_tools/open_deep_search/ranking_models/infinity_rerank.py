@@ -44,8 +44,8 @@ class InfinitySemanticSearcher(BaseSemanticSearcher):
 
     def __init__(
         self,
-        embedding_endpoint: str = "http://localhost:7997/embeddings",
-        model_name: str = "Alibaba-NLP/gte-Qwen2-7B-instruct",
+        embedding_endpoint: str = None,
+        model_name: str = None,
         instruction_prefix: str = "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: ",
     ):
         """
@@ -56,8 +56,11 @@ class InfinitySemanticSearcher(BaseSemanticSearcher):
             model_name: Name of the embedding model available in Infinity API
             instruction_prefix: Prefix to add to queries for better search relevance
         """
-        self.embedding_endpoint = embedding_endpoint
-        self.model_name = model_name
+        import os
+
+        # Open-source Infinity embedding server (michaelfeil/infinity); override for remote hosts.
+        self.embedding_endpoint = embedding_endpoint or os.getenv("INFINITY_EMBEDDING_URL", "http://localhost:7997/embeddings")
+        self.model_name = model_name or os.getenv("INFINITY_EMBEDDING_MODEL", "Alibaba-NLP/gte-Qwen2-7B-instruct")
         self.instruction_prefix = instruction_prefix
 
     def _get_embeddings(

@@ -1,0 +1,76 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "freephdlabor-open"
+version = "0.2.0"
+description = "Open-source-only multi-agent autonomous research organisation (fork of freephdlabor)"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = { text = "MIT" }
+dependencies = [
+    "smolagents[litellm,docker,mcp]>=1.26,<2",
+    "litellm>=1.70",
+    "openai>=1.60",
+    "pyyaml>=6",
+    "python-dotenv>=1",
+    "pydantic>=2.7",
+    "requests>=2.31",
+    "backoff>=2.2",
+    "pillow>=10",
+    "jsonschema>=4",
+    "funcy>=2",
+    "dataclasses-json>=0.6",
+    "rich>=13",
+    "docker>=7",
+    "arxiv>=2.1",
+    "pymupdf>=1.24",
+]
+
+[project.optional-dependencies]
+tracing = [
+    "arize-phoenix-otel>=0.12",
+    "openinference-instrumentation-smolagents>=0.1.14",
+]
+experiments = [
+    # Heavy ML stack used by the vendored AI-Scientist-v2 experiment runner.
+    "torch>=2.4",
+    "transformers>=4.44",
+    "datasets>=2.20",
+    "numpy",
+    "pandas",
+    "matplotlib",
+    "seaborn",
+    "scipy",
+    "scikit-learn",
+    "tqdm",
+    "humanize",
+    "omegaconf",
+    "igraph",
+    "coolname",
+    "shutup",
+    "genson",
+    "wandb",
+]
+search = [
+    # Self-hosted web search / scraping helpers (SearXNG client, crawl4ai)
+    "crawl4ai",
+    "duckduckgo-search",
+]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio",
+    "ruff",
+]
+
+[tool.setuptools.packages.find]
+include = ["freephdlabor*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"

@@ -22,7 +22,10 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from langchain.text_splitter import RecursiveCharacterTextSplitter
+try:
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
+except ImportError:  # langchain < 1.0
+    from langchain.text_splitter import RecursiveCharacterTextSplitter
 import textwrap
 
 import faiss  # type: ignore

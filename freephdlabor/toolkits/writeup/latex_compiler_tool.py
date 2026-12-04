@@ -538,83 +538,38 @@ class LaTeXCompilerTool(Tool):
             print(f"Error adding citation to bib file: {e}")
             return False
 
-    def _find_pdflatex_path(self) -> Optional[str]:
-        """Adaptively find pdflatex executable path."""
-        # Method 1: Use which command
-        try:
-            result = subprocess.run(['which', 'pdflatex'], capture_output=True, text=True, timeout=10)
-            if result.returncode == 0 and result.stdout.strip():
-                path = result.stdout.strip()
+    @staticmethod
+    def _find_tex_binary(name: str, env_var: str) -> Optional[str]:
+        """Locate a TeX binary: env override, PATH lookup, then common TeX Live locations."""
+        import glob
+        import shutil
+
+        override = os.environ.get(env_var)
+        if override and os.path.isfile(override) and os.access(override, os.X_OK):
+            return override
+        found = shutil.which(name)
+        if found:
+            return found
+        patterns = [
+            f'/usr/bin/{name}', f'/usr/local/bin/{name}',
+            f'/usr/local/texlive/*/bin/*/{name}', f'/opt/texlive/*/bin/*/{name}',
+            os.path.expanduser(f'~/texlive/*/bin/*/{name}'),
+            f'C:/texlive/*/bin/windows/{name}.exe', f'C:/texlive/*/bin/win32/{name}.exe',
+            os.path.expandvars(f'%LOCALAPPDATA%/Programs/MiKTeX/miktex/bin/x64/{name}.exe'),
+        ]
+        for pattern in patterns:
+            for path in sorted(glob.glob(pattern), reverse=True):
                 if os.path.isfile(path) and os.access(path, os.X_OK):
                     return path
-        except Exception:
-            pass
-
-        # Method 2: Check common installation paths
-        common_paths = [
-            '/usr/bin/pdflatex',
-            '/usr/local/bin/pdflatex',
-            '/home/tl784/texlive/2025/bin/x86_64-linux/pdflatex',
-            '/home/tl784/texlive/latest/bin/x86_64-linux/pdflatex',
-            '/gpfs/radev/home/tl784/texlive/latest/bin/x86_64-linux/pdflatex',
-            '/gpfs/radev/home/tl784/texlive/2025/bin/x86_64-linux/pdflatex',
-            '/opt/texlive/2025/bin/x86_64-linux/pdflatex',
-            '/usr/local/texlive/2025/bin/x86_64-linux/pdflatex'
-        ]
-
-        for path in common_paths:
-            if os.path.isfile(path) and os.access(path, os.X_OK):
-                return path
-
-        # Method 3: Search PATH environment
-        try:
-            for path_dir in os.environ.get('PATH', '').split(os.pathsep):
-                pdflatex_path = os.path.join(path_dir, 'pdflatex')
-                if os.path.isfile(pdflatex_path) and os.access(pdflatex_path, os.X_OK):
-                    return pdflatex_path
-        except Exception:
-            pass
-
         return None
+
+    def _find_pdflatex_path(self) -> Optional[str]:
+        """Adaptively find pdflatex executable path (override with PDFLATEX_BIN)."""
+        return self._find_tex_binary('pdflatex', 'PDFLATEX_BIN')
 
     def _find_bibtex_path(self) -> Optional[str]:
-        """Adaptively find bibtex executable path."""
-        # Method 1: Use which command
-        try:
-            result = subprocess.run(['which', 'bibtex'], capture_output=True, text=True, timeout=10)
-            if result.returncode == 0 and result.stdout.strip():
-                path = result.stdout.strip()
-                if os.path.isfile(path) and os.access(path, os.X_OK):
-                    return path
-        except Exception:
-            pass
-
-        # Method 2: Check common installation paths
-        common_paths = [
-            '/usr/bin/bibtex',
-            '/usr/local/bin/bibtex',
-            '/home/tl784/texlive/2025/bin/x86_64-linux/bibtex',
-            '/home/tl784/texlive/latest/bin/x86_64-linux/bibtex',
-            '/gpfs/radev/home/tl784/texlive/latest/bin/x86_64-linux/bibtex',
-            '/gpfs/radev/home/tl784/texlive/2025/bin/x86_64-linux/bibtex',
-            '/opt/texlive/2025/bin/x86_64-linux/bibtex',
-            '/usr/local/texlive/2025/bin/x86_64-linux/bibtex'
-        ]
-
-        for path in common_paths:
-            if os.path.isfile(path) and os.access(path, os.X_OK):
-                return path
-
-        # Method 3: Search PATH environment
-        try:
-            for path_dir in os.environ.get('PATH', '').split(os.pathsep):
-                bibtex_path = os.path.join(path_dir, 'bibtex')
-                if os.path.isfile(bibtex_path) and os.access(bibtex_path, os.X_OK):
-                    return bibtex_path
-        except Exception:
-            pass
-
-        return None
+        """Adaptively find bibtex executable path (override with BIBTEX_BIN)."""
+        return self._find_tex_binary('bibtex', 'BIBTEX_BIN')
 
     def _document_uses_bibliography(self, latex_file_path: str) -> bool:
         """Check if the LaTeX document uses bibliography commands."""
