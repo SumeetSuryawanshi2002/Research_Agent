@@ -30,6 +30,15 @@ from pydantic import BaseModel, Field
 from . import inspect_run, jobs, profiles
 
 ROOT = jobs.ROOT
+
+# Same .env the launcher reads (OLLAMA_HOST_URL, VLLM_*_URL, ...), so profile placeholders resolve to
+# the same servers in the panel and in the runs it starts.
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv(ROOT / ".env", override=False)
+except ImportError:  # pragma: no cover
+    pass
 RESULTS = jobs.RESULTS
 STATIC = Path(__file__).parent / "static"
 

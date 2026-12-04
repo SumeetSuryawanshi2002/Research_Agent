@@ -1,6 +1,6 @@
 # Tesla V100 server, simplest path: Ollama (llama.cpp CUDA, works on sm70 without special flags).
 # Target: 8x V100-SXM2-32GB (cards 4-7 free). Q4_K_M sizes: qwen3:32b ~20 GB, qwen3-coder:30b ~19 GB,
-# mistral-small:24b ~14 GB (reviewer), qwen3:14b ~9 GB, qwen2.5vl:7b ~6 GB -> all resident across 3-4 cards (OLLAMA_MAX_LOADED_MODELS=5).
+# mistral-small:24b ~14 GB (reviewer), qwen3:14b ~9 GB, qwen3-vl:4b ~3 GB -> all resident across 3-4 cards (OLLAMA_MAX_LOADED_MODELS=5).
 open_only: true
 executor: docker
 
@@ -33,12 +33,14 @@ roles:
 
 vlm:
   endpoint: ollama
-  model: qwen2.5vl:7b
-  max_tokens: 2048
+  # qwen2.5vl:7b's runner crashes on the V100 (sm70) with Ollama 0.22; qwen3-vl:4b runs. It is a thinking
+  # model, so keep max_tokens generous: the reasoning text counts against the budget.
+  model: qwen3-vl:4b
+  max_tokens: 4096
 
 run_experiment_tool:
   endpoint: ollama
   code_model: qwen3-coder:30b
   feedback_model: qwen3:32b
-  vlm_model: qwen2.5vl:7b
+  vlm_model: qwen3-vl:4b
   report_model: qwen3:32b
