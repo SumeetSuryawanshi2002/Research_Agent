@@ -91,9 +91,10 @@ def main() -> int:
     if not args.skip_vlm and env.get("FREEPHDLABOR_VLM_API_BASE"):
         client = openai.OpenAI(base_url=env["FREEPHDLABOR_VLM_API_BASE"], api_key=env.get("FREEPHDLABOR_VLM_API_KEY", "EMPTY"))
         model_name = env["FREEPHDLABOR_VLM_MODEL"]
-        # 1x1 red PNG
+        # 64x64 solid red PNG: vision models tile images into 14-16 px patches, so a 1x1 image is a degenerate
+        # input that can crash the preprocessor (seen with qwen3-vl on Ollama 0.22).
         png_b64 = (
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
+            "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAS0lEQVR42u3PQQkAAAgAsetfWiP4FgYrsKZeS0BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEDgsqnc8OJg6Ln3AAAAAElFTkSuQmCC"
         )
         t0 = time.time()
         try:

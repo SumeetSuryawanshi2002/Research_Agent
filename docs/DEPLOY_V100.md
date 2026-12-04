@@ -78,7 +78,11 @@ python3 -m venv .venv && source .venv/bin/activate
 
 Native (non-Docker) Ollama on the server needs the same environment as the compose service, or models get
 placed on the busy cards and the `/v1` path loads duplicate runners:
-`CUDA_VISIBLE_DEVICES=4,5,6,7 OLLAMA_CONTEXT_LENGTH=32768 OLLAMA_MAX_LOADED_MODELS=6 OLLAMA_KEEP_ALIVE=24h`.
+`CUDA_VISIBLE_DEVICES=4,5,6,7 OLLAMA_CONTEXT_LENGTH=32768 OLLAMA_NUM_PARALLEL=1 OLLAMA_MAX_LOADED_MODELS=4 OLLAMA_KEEP_ALIVE=24h`.
+If a shared Ollama already runs on the box for another project, do not reconfigure it: start a private instance in a
+`screen` session with `OLLAMA_HOST=127.0.0.1:11435 OLLAMA_MODELS=<your own store>` plus the variables above, and set
+`OLLAMA_HOST_URL=http://127.0.0.1:11435` in `.env`. Budget: each resident model costs weights + KV cache
+(≈8 GB for a 32B model at 32k fp16 per parallel slot), so keep `OLLAMA_NUM_PARALLEL=1` and the model set small.
 An old Ollama refuses newer models (HTTP 412 on pull); the release tarball runs from `~/ollama` without root.
 
 ```bash
