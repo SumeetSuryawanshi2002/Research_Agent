@@ -76,6 +76,11 @@ python3 -m venv .venv && source .venv/bin/activate
 
 ### Option A — Ollama (simplest, recommended first)
 
+Native (non-Docker) Ollama on the server needs the same environment as the compose service, or models get
+placed on the busy cards and the `/v1` path loads duplicate runners:
+`CUDA_VISIBLE_DEVICES=4,5,6,7 OLLAMA_CONTEXT_LENGTH=32768 OLLAMA_MAX_LOADED_MODELS=6 OLLAMA_KEEP_ALIVE=24h`.
+An old Ollama refuses newer models (HTTP 412 on pull); the release tarball runs from `~/ollama` without root.
+
 ```bash
 docker compose -f docker/compose.v100.yaml --profile ollama up -d
 docker exec -it $(docker ps -qf name=ollama) ollama pull qwen3:32b
