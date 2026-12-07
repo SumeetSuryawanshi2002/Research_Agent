@@ -12,6 +12,7 @@ with the `dev` profile (Ollama + `qwen3:4b`); production runs on the V100 server
 | FlashAttention-2 | no (needs sm80) | vLLM falls back to xformers; fine |
 | AWQ / Marlin kernels | no (need sm75 / sm80) | use **GPTQ-Int4** or plain fp16 checkpoints |
 | FP8 | no | — |
+| CUDA 13 / PyTorch ≥ 2.15 | **no**: CUDA 13 dropped Volta, and PyTorch 2.15 ships CUDA 13 wheels only | install **torch 2.14 from the cu126 index** (section 3); a plain `pip install torch` gives a `+cu132` build with no sm_70 kernels and every `.cuda()` fails |
 | Memory | **32 GB per card** on the target server | see model table below |
 
 **Target server (confirmed 2026-12-04 from `nvidia-smi`):** 8× Tesla V100-SXM2-32GB. Cards 2 and 3 are
@@ -147,7 +148,11 @@ Then in `.env`: `SEARXNG_INSTANCE_URL=http://127.0.0.1:8888` (or :8080 for the D
 ```bash
 git clone <your fork> Research_Agent && cd Research_Agent
 source .venv/bin/activate        # created in section 1 (uv or python3 -m venv)
+# V100 = Volta (sm_70): the last PyTorch with Volta kernels is 2.14 on the CUDA 12.6 index. Do this BEFORE
+# the project install, otherwise pip resolves torch 2.15+cu132 from PyPI, which cannot run on these cards.
+pip install "torch==2.14.*" --index-url https://download.pytorch.org/whl/cu126
 pip install -e ".[tracing,experiments]"
+python scripts/smoke_cuda.py          # matmul on every visible GPU + transformers import in the agent interpreter
 cp .env.example .env            # set OLLAMA_HOST_URL / VLLM_MAIN_URL if the servers are on another host
 
 # choose the profile once

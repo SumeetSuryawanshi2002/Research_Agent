@@ -387,6 +387,11 @@ Findings worth keeping
 - Ollama + Qwen3 *thinking* variants return empty `content` when `max_tokens` is small (reasoning consumes the budget);
   `reasoning_effort: none` via LiteLLM breaks the split. Use `qwen3:*-instruct` for tool-heavy roles, or keep ≥4k max_tokens.
 - smolagents 1.26 refuses remote executors (Docker) for agents with `managed_agents` → Docker applies to workers only.
+- **The node's torch cannot use the V100s** (2026-12-07): the venv has `torch 2.15.0+cu132`. CUDA 13 dropped Volta
+  (sm_70) and PyTorch 2.15 publishes CUDA 13 wheels only; 2.14 on the cu126 index is the last build with Volta
+  kernels. Fix: `pip install "torch==2.14.*" --index-url https://download.pytorch.org/whl/cu126` before the project
+  install; `scripts/smoke_cuda.py` verifies a matmul on every visible card and the transformers import inside the
+  agent interpreter (the dynamo "Duplicate dispatch rule" crash seen in the first run).
 - **First full run on the V100 (2026-12-07, task "ways to improve accuracy of rag application")** ran 7 manager steps
   and returned a paragraph: the manager never called a worker. It wrote RAG code itself (langchain import refused,
   then `from transformers import ...` crashed with torch._dynamo "Duplicate dispatch rule for <built-in function
