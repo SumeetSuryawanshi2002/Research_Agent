@@ -392,6 +392,18 @@ Findings worth keeping
   kernels. Fix: `pip install "torch==2.14.*" --index-url https://download.pytorch.org/whl/cu126` before the project
   install; `scripts/smoke_cuda.py` verifies a matmul on every visible card and the transformers import inside the
   agent interpreter (the dynamo "Duplicate dispatch rule" crash seen in the first run).
+- **Root cause of the interpreter crash: the node's venv runs Python 3.11.0rc1.** A plain `import torch._dynamo` fails
+  there with `AttributeError: module 'sys' has no attribute 'get_int_max_str_digits'` (added by the CVE-2020-10735 fix
+  in September 2022, after rc1). The first failed import leaves dynamo's polyfills half-registered, so the retry inside
+  the agent interpreter reports "Duplicate dispatch rule for sys.intern". Fix: rebuild the venv on a final Python
+  (uv-managed 3.12, no root); the panel's health check and `smoke_cuda.py` now flag pre-release interpreters.
+- (superseded by the entry above) `from transformers import ...` inside the smolagents interpreter failed on the node with torch 2.14.1+cu126 and
+  2.15+cu132 alike (`scripts/smoke_cuda.py --interpreter`), but passes on the dev machine with torch 2.15+cpu. Raise site:
+  `torch/_dynamo/decorators.py::substitute_in_graph` while `torch/_dynamo/polyfills/sys.py` registers `sys.intern`:
+  `id(sys.intern)` is already in `VariableBuilder._id_dispatch()`, i.e. dynamo is being initialised a second time or
+  under a second module identity while smolagents' import walker (`local_python_executor.py` safe-module copy) pulls in
+  transformers' lazy submodules. Experiments are unaffected (AI-Scientist runs generated code with `multiprocessing` +
+  `exec`, not the interpreter) and ML imports in the interpreter are opt-in, so this is a known gap, not a blocker.
 - **First full run on the V100 (2026-12-07, task "ways to improve accuracy of rag application")** ran 7 manager steps
   and returned a paragraph: the manager never called a worker. It wrote RAG code itself (langchain import refused,
   then `from transformers import ...` crashed with torch._dynamo "Duplicate dispatch rule for <built-in function

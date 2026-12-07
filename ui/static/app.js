@@ -502,7 +502,7 @@
       const gpuRows = (h.gpus.gpus || []).map((g) => { const pct = g.memory_total_mb ? (g.memory_used_mb / g.memory_total_mb) * 100 : 0; return el('tr', {}, el('td', {}, el('b', {}, `GPU ${g.index}`), el('div', { class: 'muted small' }, g.name)), el('td', {}, el('div', { class: `bar${pct > 85 ? ' hot' : ''}`, style: 'width:180px' }, el('i', { style: `width:${pct.toFixed(0)}%` })), el('div', { class: 'small muted' }, `${((g.memory_used_mb || 0) / 1024).toFixed(1)} / ${((g.memory_total_mb || 0) / 1024).toFixed(0)} GB`)), el('td', { class: 'right' }, g.utilization != null ? `${g.utilization}%` : '–'), el('td', { class: 'right' }, g.temperature != null ? `${g.temperature} °C` : '–'), el('td', { class: 'right' }, g.power_w != null ? `${g.power_w.toFixed(0)} W` : '–')); });
       view.append(
         el('div', { class: 'grid cols-4' },
-          stat('Host', h.host.hostname, `${h.host.platform} · Python ${h.host.python}`),
+          stat('Host', h.host.hostname, h.host.python_warning ? `⚠ ${h.host.python_warning}` : `${h.host.platform} · Python ${h.host.python}`),
           stat('CPU', `${h.host.cpu_percent}%`, `${h.host.cpu_count} logical cores`),
           stat('Memory', `${h.host.mem_used_gb} GB`, `of ${h.host.mem_total_gb} GB`),
           stat('Disk (results)', `${h.host.disk_free_gb} GB free`, `of ${h.host.disk_total_gb} GB`)),

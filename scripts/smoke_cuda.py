@@ -24,6 +24,13 @@ def main() -> int:
     args = parser.parse_args()
     failures = 0
 
+    if sys.version_info.releaselevel != "final" or not hasattr(sys, "get_int_max_str_digits"):
+        print(f"❌ Python {sys.version.split()[0]} is a pre-release or unpatched build: torch._dynamo (and so transformers) "
+              "cannot import. Rebuild the venv on a final Python 3.10-3.12 (docs/DEPLOY_V100.md, section 1).")
+        failures += 1
+    else:
+        print(f"✅ Python {sys.version.split()[0]}")
+
     import torch
 
     cuda = torch.version.cuda or "cpu"

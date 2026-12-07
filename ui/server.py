@@ -419,6 +419,16 @@ def _docker() -> Dict[str, Any]:
         return {"available": False, "detail": str(exc)[:160]}
 
 
+def python_warning() -> str | None:
+    """Pre-release interpreters (e.g. 3.11.0rc1) lack later security APIs; torch._dynamo and transformers break on them."""
+    info = sys.version_info
+    if info.releaselevel != "final":
+        return f"pre-release Python {sys.version.split()[0]}: rebuild the venv on a final 3.10-3.12 release (docs/DEPLOY_V100.md)"
+    if not hasattr(sys, "get_int_max_str_digits"):
+        return "Python lacks sys.get_int_max_str_digits (torch._dynamo cannot import): upgrade to a patched release"
+    return None
+
+
 @app.get("/api/health")
 def health(profile: Optional[str] = None) -> Dict[str, Any]:
     name = profile or profiles.active_profile()
@@ -442,6 +452,7 @@ def health(profile: Optional[str] = None) -> Dict[str, Any]:
             "hostname": platform.node(),
             "platform": sys.platform,
             "python": sys.version.split()[0],
+            "python_warning": python_warning(),
             "cpu_percent": psutil.cpu_percent(interval=0.1),
             "cpu_count": psutil.cpu_count(),
             "mem_used_gb": round((vm.total - vm.available) / 1e9, 1),

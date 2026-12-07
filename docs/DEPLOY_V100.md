@@ -57,16 +57,19 @@ sudo apt-get install -y texlive-latex-extra texlive-bibtex-extra texlive-fonts-r
 
 ### Python without root (the server's apt has no `python3.12-venv`)
 
-The project needs Python 3.10–3.12. Three options, pick the first that works:
+The project needs a **final release** of Python 3.10–3.12. A pre-release build (the compute node had
+`3.11.0rc1`) lacks `sys.get_int_max_str_digits`, so `import torch._dynamo` fails and every transformers
+import dies with a misleading "Duplicate dispatch rule" error. Three options, pick the first that works:
 
 ```bash
-# (a) an existing venv is active ("(venv)" in the prompt): just check its version
-python --version                      # 3.10, 3.11 or 3.12 is fine -> skip to section 3
+# (a) an existing venv is active ("(venv)" in the prompt): check that it is a final release
+python -c "import sys; print(sys.version); assert sys.version_info.releaselevel == 'final' and hasattr(sys, 'get_int_max_str_digits')"
 
 # (b) uv (open-source, MIT/Apache) downloads a private Python 3.12, no sudo needed
 curl -LsSf https://astral.sh/uv/install.sh | sh && source ~/.local/bin/env
-cd ~/Research_Agent && uv venv --python 3.12 .venv && source .venv/bin/activate
-uv pip install -e ".[tracing,experiments]"
+cd ~/Research_Agent && uv venv --python 3.12 venv && source venv/bin/activate
+uv pip install "torch==2.14.*" --index-url https://download.pytorch.org/whl/cu126   # V100: before anything else
+uv pip install -e ".[tracing,experiments,search,ui]" && crawl4ai-setup
 
 # (c) system Python (Ubuntu 22.04 ships 3.10): the venv package must match the system version
 sudo apt-get install -y python3-venv          # not python3.12-venv
