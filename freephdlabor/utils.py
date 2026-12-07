@@ -45,6 +45,19 @@ from freephdlabor.interpreters import WorkspacePythonExecutor
 from freephdlabor.agents.reviewer_agent import ReviewerAgent
 from freephdlabor.agents.proofreading_agent import ProofreadingAgent
 
+# The manager coordinates; it must not be able to run experiments inline. Keep its interpreter to
+# file/JSON/YAML utilities even if the workers get more.
+MANAGER_AUTHORIZED_IMPORTS = [
+    "json", "os", "posixpath", "ntpath", "sys", "datetime", "uuid", "typing", "pathlib", "shutil",
+    "functools", "copy", "logging", "warnings", "re", "yaml", "collections", "math", "time",
+]
+
+
+def manager_authorized_imports(essential_imports):
+    allowed = set(MANAGER_AUTHORIZED_IMPORTS)
+    return [m for m in (essential_imports or []) if m in allowed] + [m for m in MANAGER_AUTHORIZED_IMPORTS if m not in (essential_imports or [])]
+
+
 def initialize_agent_system(model, workspace_dir, workspace_interpreter, essential_imports, enable_planning=False, planning_interval=3, interrupt_callback=None):
     """
     Initialize the complete multi-agent system with consistent configuration.
@@ -161,7 +174,7 @@ Approach: Comprehensive documentation of all experimental artifacts without sele
         interpreter=workspace_interpreter,
         workspace_dir=workspace_dir,
         managed_agents=managed_agents,
-        additional_authorized_imports=essential_imports,
+        additional_authorized_imports=manager_authorized_imports(essential_imports),
         step_callbacks=[interrupt_callback],
     )
     print("✅ ManagerAgent initialized with specialist agents")

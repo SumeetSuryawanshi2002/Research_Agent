@@ -66,6 +66,7 @@ def main():
     from freephdlabor.interpreters import WorkspacePythonExecutor
     from freephdlabor.model_factory import build_role_models, apply_profile_env, OpenOnlyViolation
     from freephdlabor.utils import initialize_agent_system, save_agent_memory
+    from freephdlabor.prompts.manager_instructions import frame_research_task
 
     # LiteLLM: drop params a given server does not support instead of failing
     litellm.drop_params = True
@@ -123,7 +124,7 @@ def main():
     elif args.workspace:
         results_base_dir = os.path.abspath(args.workspace)
         os.makedirs(results_base_dir, exist_ok=True)
-        task = args.task or "Continue working on the research task described in the workspace."
+        task = frame_research_task(args.task) if args.task else "Continue working on the research task described in the workspace."
         print(f"📁 Using workspace: {results_base_dir}")
     else:
         task = args.task or (
@@ -151,9 +152,13 @@ def main():
             "json", "os", "posixpath", "ntpath", "sys", "datetime", "uuid", "typing", "pathlib", "shutil",
             "functools", "copy", "pickle", "logging", "warnings", "gc",
             "argparse", "configparser", "yaml", "toml", "requests", "urllib",
-            "datasets", "transformers", "huggingface_hub", "tokenizers",
-            "wandb", "tensorboard", "tqdm", "zipfile", "tarfile",
+            "tqdm", "zipfile", "tarfile",
         ]
+        # Heavy ML libraries in the *agent interpreter* invite the agents to do experiments inline
+        # instead of through RunExperimentTool, and importing them through smolagents' attribute-walking
+        # importer crashed torch._dynamo on the V100 node. Opt in only if you know you need them.
+        if os.environ.get("FREEPHDLABOR_AGENT_ML_IMPORTS", "0") == "1":
+            essential_imports += ["datasets", "transformers", "huggingface_hub", "tokenizers", "wandb", "tensorboard"]
 
         workspace_executor = WorkspacePythonExecutor(
             workspace_dir=results_base_dir,

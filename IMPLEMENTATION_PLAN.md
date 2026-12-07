@@ -387,6 +387,14 @@ Findings worth keeping
 - Ollama + Qwen3 *thinking* variants return empty `content` when `max_tokens` is small (reasoning consumes the budget);
   `reasoning_effort: none` via LiteLLM breaks the split. Use `qwen3:*-instruct` for tool-heavy roles, or keep ≥4k max_tokens.
 - smolagents 1.26 refuses remote executors (Docker) for agents with `managed_agents` → Docker applies to workers only.
+- **First full run on the V100 (2026-12-07, task "ways to improve accuracy of rag application")** ran 7 manager steps
+  and returned a paragraph: the manager never called a worker. It wrote RAG code itself (langchain import refused,
+  then `from transformers import ...` crashed with torch._dynamo "Duplicate dispatch rule for <built-in function
+  intern>" on the node's torch build, which does not reproduce with torch 2.15 locally), fell back to a toy BM25 and
+  called `final_answer`. Fixes: operating rules at the top of the manager prompt (coordinator only, first action =
+  `ideation_agent`, `final_answer` only with a reviewed PDF), user tasks framed as a research project by the launcher,
+  the manager's interpreter limited to file/JSON/YAML modules, and heavy ML imports for all agents made opt-in
+  (`FREEPHDLABOR_AGENT_ML_IMPORTS=1`).
 - **Docker agent executor is a dead end with smolagents 1.26 for this tool set** (first real V100 run, 2026-12-07):
   the remote executor serialises every tool's source into the kernel (`send_tools` -> `validate_tool_attributes`)
   and runs tools *there*. Tools with required `__init__` args (`working_dir`) fail validation (`SeeFile` crashed the
