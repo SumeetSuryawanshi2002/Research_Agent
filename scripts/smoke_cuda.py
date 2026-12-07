@@ -59,13 +59,24 @@ def main() -> int:
 
         ex = WorkspacePythonExecutor(workspace_dir=tempfile.mkdtemp(), additional_authorized_imports=["torch", "transformers"])
         ex.send_tools({})
-        for code in ("import torch\nprint('torch in interpreter ok')", "from transformers import AutoTokenizer\nprint('transformers in interpreter ok')"):
+        checks = [
+            ("import torch\nprint('torch in interpreter ok')", True),
+            # smolagents walks every attribute of an imported module; for transformers 5 that loads ~100 image
+            # processors (some fetch Hub metadata) and can exceed the interpreter's 30 s limit. ML imports in the
+            # agent interpreter are opt-in (FREEPHDLABOR_AGENT_ML_IMPORTS=1), so this is a warning, not a failure.
+            ("from transformers import AutoTokenizer\nprint('transformers in interpreter ok')", False),
+        ]
+        for code, required in checks:
             try:
                 out = ex(code)
                 print("✅", (out.logs if hasattr(out, "logs") else out[1]).strip())
             except Exception as exc:  # noqa: BLE001
-                print(f"❌ interpreter: {type(exc).__name__}: {str(exc)[:300]}")
-                failures += 1
+                mark = "❌" if required else "⚠️ "
+                print(f"{mark} interpreter: {type(exc).__name__}: {str(exc)[:300]}")
+                if required:
+                    failures += 1
+                else:
+                    print("   (transformers in the agent interpreter is optional; experiments run in their own process)")
 
     print("All checks passed." if not failures else f"{failures} check(s) failed.")
     return 1 if failures else 0
