@@ -26,6 +26,12 @@ dependencies = [
     "docker>=7",
     "arxiv>=2.1",
     "pymupdf>=1.24",
+    # imported when the agent package loads (open_deep_search, text tools)
+    "beautifulsoup4>=4.12",
+    "huggingface_hub>=0.30",
+    "langchain-text-splitters>=0.3",
+    "loguru>=0.7",
+    "nest-asyncio>=1.6",
 ]
 
 [project.optional-dependencies]
@@ -63,6 +69,17 @@ search = [
     # Self-hosted web search / scraping helpers (SearXNG client, crawl4ai)
     "crawl4ai",
     "duckduckgo-search",
+    # text_web_browser / text_inspector page readers (mdconvert) and the Wikipedia helper
+    "markdownify",
+    "mammoth",
+    "pdfminer.six",
+    "python-pptx",
+    "puremagic",
+    "pydub",
+    "pathvalidate",
+    "SpeechRecognition",
+    "youtube-transcript-api",
+    "Wikipedia-API",
 ]
 dev = [
     "pytest>=8",
