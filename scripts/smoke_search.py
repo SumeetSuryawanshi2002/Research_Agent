@@ -71,6 +71,9 @@ def main() -> int:
     except Exception as exc:  # noqa: BLE001
         print(f"❌ pro-mode search failed: {type(exc).__name__}: {exc}")
         return 1
+    if answer.startswith("Web search failed"):
+        print(f"❌ {answer}")
+        return 1
     print(f"✅ answered in {time.time() - t0:.1f}s:\n{answer[:1500]}")
     return 0
 

@@ -10,6 +10,13 @@ import asyncio
 import nest_asyncio
 load_dotenv()
 
+
+SEARCH_FAILED_PREFIX = "Web search failed: "
+
+
+class SearchFailed(RuntimeError):
+    """The search backend returned an error or no usable sources."""
+
 class OpenDeepSearchAgent:
     def __init__(
         self,
@@ -105,6 +112,10 @@ class OpenDeepSearchAgent:
         """
         # Get sources from SERP
         sources = self.serp_search.get_sources(query)
+        if sources.failed or not isinstance(sources.data, dict):
+            raise SearchFailed(sources.error or "search backend returned no data")
+        if not sources.data.get("organic") and not sources.data.get("answerBox"):
+            raise SearchFailed("the search backend returned no results for this query")
 
         # Process sources
         processed_sources = await self.source_processor.process_sources(
@@ -139,8 +150,14 @@ class OpenDeepSearchAgent:
         Returns:
             str: An AI-generated response that answers the query based on the gathered context.
         """
-        # Get context from search results
-        context = await self.search_and_build_context(query, max_sources, pro_mode)
+        # Get context from search results. A failed search must not reach the LLM: with an empty
+        # context the model answers from memory while citing "sources", which misleads the agents.
+        try:
+            context = await self.search_and_build_context(query, max_sources, pro_mode)
+        except SearchFailed as exc:
+            return f"{SEARCH_FAILED_PREFIX}{exc}. No web sources were retrieved; do not treat this as an answer."
+        if not context.strip():
+            return f"{SEARCH_FAILED_PREFIX}no usable content could be extracted from the search results."
         # Prepare messages for the LLM
         messages = [
             {"role": "system", "content": self.system_prompt},

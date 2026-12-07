@@ -51,7 +51,10 @@ class SearXNGConfig:
     instance_url: str
     api_key: Optional[str] = None
     default_location: str = "all"
-    timeout: int = 10
+    # SearXNG fans out to several upstream engines; allow more than Serper's 10 s (SEARXNG_TIMEOUT).
+    timeout: int = int(os.getenv("SEARXNG_TIMEOUT", "30"))
+    # Comma-separated engine list; empty string lets the instance's own defaults decide.
+    engines: str = os.getenv("SEARXNG_ENGINES", "google,bing,duckduckgo")
 
     @classmethod
     def from_env(cls) -> "SearXNGConfig":
@@ -219,12 +222,14 @@ class SearXNGAPI(SearchAPI):
                 "language": "all",
                 "time_range": None,
                 "safesearch": 0,
-                "engines": "google,bing,duckduckgo",  # Default engines, can be customised
+                "engines": self.config.engines,
                 "max_results": min(
                     max(1, num_results), 20
                 ),  # Limit to reasonable range
             }
 
+            if not params["engines"]:
+                del params["engines"]
             # Add location if provided and supported
             if stored_location and stored_location != "all":
                 params["language"] = stored_location

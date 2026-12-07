@@ -56,6 +56,8 @@ class SourceProcessor:
         pro_mode: bool = False
     ) -> List[dict]:
         try:
+            if getattr(sources, "data", None) is None:
+                return sources
             valid_sources = self._get_valid_sources(sources, num_elements)
             if not valid_sources:
                 return sources
@@ -76,7 +78,7 @@ class SourceProcessor:
             return sources
 
     def _get_valid_sources(self, sources: List[dict], num_elements: int) -> List[Tuple[int, dict]]:
-        return [(i, source) for i, source in enumerate(sources.data['organic'][:num_elements]) if source]
+        return [(i, source) for i, source in enumerate((sources.data.get('organic') or [])[:num_elements]) if source]
 
     async def _fetch_html_contents(self, links: List[str]) -> List[str]:
         raw_contents = await self.scraper.scrape_many(links)
