@@ -136,7 +136,13 @@ class VLMDocumentAnalysisTool(Tool):
                 try:
                     resolved_path = self._safe_path(path) if self.working_dir else path
                     print(f"Resolved Path {resolved_path}")
-                    if os.path.exists(resolved_path):
+                    if os.path.isdir(resolved_path):
+                        # A directory (e.g. downloaded_papers/) means "every document in it".
+                        expanded = self._documents_in(resolved_path)
+                        if not expanded:
+                            print(f"Warning: no PDF or image files in directory: {path}")
+                        valid_paths.extend(expanded)
+                    elif os.path.exists(resolved_path):
                         valid_paths.append(resolved_path)
                     else:
                         print(f"Warning: Image path does not exist: {path}")
@@ -1008,6 +1014,32 @@ VLM Analysis: {vlm_response}
         # For unknown extensions, just check if we have reasonable data
         return len(image_bytes) > 1000  # Assume files > 1KB are likely real images
     
+    DOCUMENT_EXT = (".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
+
+    def _documents_in(self, directory: str) -> List[str]:
+        """PDFs and images directly inside `directory`, sorted by name."""
+        try:
+            names = sorted(os.listdir(directory))
+        except OSError:
+            return []
+        return [os.path.join(directory, n) for n in names if n.lower().endswith(self.DOCUMENT_EXT) and os.path.isfile(os.path.join(directory, n))]
+
+    def _find_by_name(self, root: str, rel_path: str) -> List[str]:
+        """Files below `root` whose path ends with `rel_path` (a bare filename or a partial path)."""
+        rel_path = rel_path.replace("\\", "/").strip("/")
+        if not rel_path:
+            return []
+        matches: List[str] = []
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if not d.startswith(".") and d != "__pycache__"]
+            for name in filenames:
+                full = os.path.join(dirpath, name).replace("\\", "/")
+                if full.endswith("/" + rel_path):
+                    matches.append(os.path.join(dirpath, name))
+            if len(matches) > 20:
+                break
+        return matches
+
     def _safe_path(self, path: str) -> str:
         """Convert path to absolute workspace path with clear error messages for agents."""
         if not self.working_dir:
@@ -1037,6 +1069,17 @@ VLM Analysis: {vlm_response}
             # For VLM analysis, files may not exist yet (being analyzed for creation)
             # Only check if file should exist (for read operations)
             if not os.path.exists(abs_path):
+                # Agents often pass a bare filename they saw in a listing ("2401.01234v2.pdf") while the file
+                # lives in a sub-directory (ideation_agent/downloaded_papers/). Accept it when it is unambiguous.
+                found = self._find_by_name(abs_working_dir, path)
+                if len(found) == 1:
+                    return found[0]
+                if len(found) > 1:
+                    rel = [os.path.relpath(f, abs_working_dir) for f in found]
+                    raise FileNotFoundError(
+                        f"File not found: '{path}' is ambiguous, it exists in several places: {rel}. "
+                        f"Pass one of these paths."
+                    )
                 # Provide helpful error for agent
                 parent_dir = os.path.dirname(abs_path)
                 if os.path.exists(parent_dir):

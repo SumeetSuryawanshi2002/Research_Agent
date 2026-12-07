@@ -28,3 +28,17 @@ def get_raw_model(model):
         return model.model  # Return the wrapped LiteLLMModel
         
     return model  # Already raw model
+
+
+def chat_message(role, text: str):
+    """
+    Build a smolagents ChatMessage whose content is in the list form every backend accepts.
+
+    smolagents' `get_clean_message_list` reads `message.content[0]["text"]` when the model flattens
+    messages to text (every `ollama_chat/...` model does). A plain-string `content` then fails with
+    "string indices must be integers, not 'str'", which is how GenerateIdeaTool/RefineIdeaTool
+    silently returned {"error": ...} on the first Ollama runs. Tools must build messages with this.
+    """
+    from smolagents.models import ChatMessage
+
+    return ChatMessage(role=role, content=[{"type": "text", "text": text}])

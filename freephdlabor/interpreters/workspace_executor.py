@@ -10,6 +10,21 @@ import logging
 from typing import Any, Optional, Dict, List, Tuple
 from smolagents import LocalPythonExecutor, Tool
 
+_UNSET = object()
+
+
+def default_execution_timeout() -> Optional[int]:
+    """Per-code-block time limit for agent interpreters: None (no limit) unless FREEPHDLABOR_EXEC_TIMEOUT is set."""
+    raw = os.environ.get("FREEPHDLABOR_EXEC_TIMEOUT", "").strip()
+    if not raw:
+        return None
+    try:
+        value = int(float(raw))
+    except ValueError:
+        logging.warning("FREEPHDLABOR_EXEC_TIMEOUT=%r is not a number; running without a time limit", raw)
+        return None
+    return value if value > 0 else None
+
 
 class WorkspacePythonExecutor(LocalPythonExecutor):
     """
@@ -24,6 +39,12 @@ class WorkspacePythonExecutor(LocalPythonExecutor):
         additional_authorized_imports: List of additional imports to allow
         max_print_outputs_length: Maximum length of print outputs
         additional_functions: Additional Python functions to make available
+        timeout_seconds: Wall-clock limit for one code block. smolagents defaults to 30 s, which is
+            far too short here: a code block that calls a managed agent (`ideation_agent(task=...)`)
+            or RunExperimentTool legitimately runs for minutes to hours, and on timeout smolagents
+            leaves the block running in a background thread while the agent retries, so the same
+            delegation ends up running several times at once. Default: no limit
+            (`FREEPHDLABOR_EXEC_TIMEOUT=<seconds>` sets one).
     """
     
     def __init__(
@@ -32,6 +53,7 @@ class WorkspacePythonExecutor(LocalPythonExecutor):
         additional_authorized_imports: Optional[List[str]] = None,
         max_print_outputs_length: Optional[int] = None,
         additional_functions: Optional[Dict[str, Any]] = None,
+        timeout_seconds: Optional[int] = _UNSET,
     ):
         """Initialize the workspace executor with a specific directory."""
         # Store workspace directory as absolute path
@@ -53,10 +75,13 @@ class WorkspacePythonExecutor(LocalPythonExecutor):
             logging.warning("WorkspacePythonExecutor: skipping authorized imports that are not installed: %s", ", ".join(missing))
             additional_authorized_imports = [m for m in additional_authorized_imports if m not in missing]
 
+        if timeout_seconds is _UNSET:
+            timeout_seconds = default_execution_timeout()
         super().__init__(
             additional_authorized_imports=additional_authorized_imports,
             max_print_outputs_length=max_print_outputs_length,
             additional_functions=additional_functions,
+            timeout_seconds=timeout_seconds,
         )
         
         # Log the setup for debugging

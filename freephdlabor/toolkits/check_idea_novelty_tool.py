@@ -1,7 +1,7 @@
 import json
 from typing import Optional
 from smolagents import Tool
-from smolagents.models import ChatMessage
+from .model_utils import chat_message
 
 
 class CheckIdeaNoveltyTool(Tool):
@@ -145,8 +145,8 @@ This JSON will be automatically parsed, so ensure the format is precise.
                 
                 # Get LLM response using ChatMessage format
                 messages = [
-                    ChatMessage(role="system", content=system_msg),
-                    ChatMessage(role="user", content=prompt)
+                    chat_message("system", system_msg),
+                    chat_message("user", prompt)
                 ]
                 response = self.model.generate(messages).content
                 

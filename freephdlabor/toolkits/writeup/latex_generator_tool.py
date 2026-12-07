@@ -22,7 +22,8 @@ This tool focuses on high-quality academic writing generation and file managemen
 import json
 import os
 from typing import Dict, Any, List, Optional
-from smolagents import Tool, ChatMessage
+from smolagents import Tool
+from ..model_utils import chat_message
 
 # No need to import LLM functions - model is passed to constructor
 
@@ -247,7 +248,7 @@ class LaTeXGeneratorTool(Tool):
         
         # Generate content using LLM with proper ChatMessage format
         full_prompt = f"{system_prompt}\n\n{user_prompt}"
-        messages = [ChatMessage(role="user", content=full_prompt)]
+        messages = [chat_message("user", full_prompt)]
         response = model.generate(messages).content
         
         # Clean and format the response

@@ -424,6 +424,20 @@ Findings worth keeping
   a free localhost port per executor (`FREEPHDLABOR_KERNEL_PORT_BASE` pins a range).
 - Upstream imports pull heavy optional deps at module import (crawl4ai, fasttext, camel, vllm); vllm/fasttext are not
   installable on Windows and are now guarded or unused.
+- **smolagents' 30 s per-code-block time limit killed every delegation** (third V100 run, 2026-12-07, after the manager
+  started delegating correctly). `LocalPythonExecutor` defaults `timeout_seconds=30`; a manager block that calls
+  `ideation_agent(...)` runs for minutes, so it was aborted with `ExecutionTimeoutError` while the agent kept running
+  in a background thread, the manager retried, and the ideation agent ended up running six times in parallel before
+  the manager gave up ("all agent steps exceeded 30s limit"). `WorkspacePythonExecutor` now passes no limit
+  (`FREEPHDLABOR_EXEC_TIMEOUT=<s>` sets one); manager rule 6 = one agent call per code block.
+- **Idea tools returned `{"error": "string indices must be integers"}` on every call with Ollama models**:
+  `GenerateIdeaTool`, `RefineIdeaTool`, novelty, standardisation, LaTeX generator/reflection and the plot interpreter
+  built `ChatMessage(content="<str>")`; smolagents flattens messages to text for `ollama_chat/*` and reads
+  `content[0]["text"]`. All tools now use `toolkits.model_utils.chat_message()` (list content); a test greps for
+  regressions. The same run also showed the VLM tool rejecting bare filenames from a directory listing and being
+  handed a directory: it now resolves unique basenames anywhere in the workspace and expands directories.
+- Panel: run page gained a **Deliverables** box (PDF download, LaTeX, idea, experiment results, reviews) that ignores
+  downloaded literature; the Files tab accepts `?open=<path>`.
 
 Hardware confirmed 2026-12-04 from the server's `nvidia-smi`: 8× Tesla V100-SXM2-32GB on the compute node; cards 2–3
 busy with other jobs, cards 4–7 free (128 GB). Compose/profiles/docs now default to GPUs 4–7 (vLLM TP=2 on 4,5; vision

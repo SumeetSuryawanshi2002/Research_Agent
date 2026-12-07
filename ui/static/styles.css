@@ -167,3 +167,10 @@ textarea.input { min-height: 120px; resize: vertical; font-family: var(--sans); 
 .kvs { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; font-size: 13px; }
 .kvs dt { color: var(--muted); } .kvs dd { margin: 0; }
 .sep-v { width: 1px; height: 20px; background: var(--border-2); }
+
+/* Run page: deliverables box */
+.deliverables { margin-top: 14px; padding: 10px 12px; border: 1px solid var(--border-2); border-radius: 8px; background: var(--panel-2); display: grid; gap: 6px; }
+.deliv-title { font-weight: 600; font-size: 13px; margin-bottom: 2px; }
+.deliv-row { display: grid; grid-template-columns: 150px 1fr max-content; gap: 10px; align-items: center; font-size: 13px; }
+.deliv-label { color: var(--muted); }
+.deliv-value a { word-break: break-all; }

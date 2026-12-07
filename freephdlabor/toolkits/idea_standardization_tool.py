@@ -148,8 +148,8 @@ class IdeaStandardizationTool(Tool):
             raise Exception("No LLM model available for conversion")
         
         # Use ChatMessage format like other tools  
-        from smolagents.models import ChatMessage
-        messages = [ChatMessage(role="user", content=prompt)]
+        from .model_utils import chat_message
+        messages = [chat_message("user", prompt)]
         response = self.model(messages)
         
         # Extract content from response

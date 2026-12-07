@@ -19,11 +19,12 @@ then open http://127.0.0.1:8765 on your laptop.
 |---|---|
 | **Overview** | Active runs, active profile and endpoint reachability, GPU memory, host CPU/RAM/disk, Docker status, recent runs. |
 | **Runs** | Every workspace under `results/`. Runs started from the panel carry status, profile, task and elapsed time; CLI runs appear as *external* (read-only, resumable). |
+| **Run → Deliverables** | Box at the top of every run page: the compiled paper (**⬇ Download PDF**), its LaTeX source, `working_idea.json`, `experiment_results.json` files and figure count, reviewer/proofreading reports. Each link opens the file in the Files tab. Downloaded literature is ignored. While a stage has not run yet the row says *not produced yet*. |
 | **Run → Console** | Live console of the launcher (server-sent events), colourised; raw log download. |
 | **Run → Steps** | Every completed agent step (manager and workers) with model output, tool calls, observations, errors, timing. Read from the live step backups, so it fills in while the run is going. |
 | **Run → LLM calls** | Call count, prompt/completion tokens and model time, per agent; the last 60 calls with input/output excerpts. |
 | **Run → Messages** | Inter-agent message files the manager writes when it delegates. |
-| **Run → Files** | Workspace browser with inline viewer for text, images and the compiled PDF. |
+| **Run → Files** | Workspace browser with inline viewer for text, images and the compiled PDF; `#/run/<id>/files?open=<path>` opens a file directly. Any file can be downloaded through `/api/runs/<id>/file?path=<path>&raw=true`. |
 | **Run → Control** | Human-in-the-loop instruction (modify current task / give a new task), Stop, Resume, Delete. |
 | **Roles & Models** | Profile picker, per-role endpoint/model/context/max-tokens/temperature/family table with model lists fetched from the endpoint, vision and experiment-subprocess models, endpoint editor, executor (local/docker) and open-only policy, validate, save, save-as, activate, smoke test. |
 | **System** | Per-GPU memory/utilisation/temperature/power (nvidia-smi), host stats, Docker, LaTeX, background jobs. |

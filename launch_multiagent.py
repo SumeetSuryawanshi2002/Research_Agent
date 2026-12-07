@@ -151,7 +151,7 @@ def main():
         essential_imports = [
             "json", "os", "posixpath", "ntpath", "sys", "datetime", "uuid", "typing", "pathlib", "shutil",
             "functools", "copy", "pickle", "logging", "warnings", "gc",
-            "argparse", "configparser", "yaml", "toml", "requests", "urllib",
+            "argparse", "configparser", "yaml", "tomllib", "requests", "urllib",
             "tqdm", "zipfile", "tarfile",
         ]
         # Heavy ML libraries in the *agent interpreter* invite the agents to do experiments inline

@@ -88,8 +88,8 @@ Respond in JSON format with EXACT specifications extracted:
     
     try:
         # Use proper ChatMessage format for model calls
-        from smolagents.types import ChatMessage
-        messages = [ChatMessage(role="user", content=interpretation_prompt)]
+        from ..model_utils import chat_message
+        messages = [chat_message("user", interpretation_prompt)]
         response = model.generate(messages).content
         plan = json.loads(response)
         return plan

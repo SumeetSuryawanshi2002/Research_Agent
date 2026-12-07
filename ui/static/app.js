@@ -61,7 +61,7 @@
   function navigate() {
     clearTimers();
     const hash = location.hash.replace(/^#\/?/, '') || 'overview';
-    const [name, ...rest] = hash.split('/');
+    const [name, ...rest] = hash.split('?')[0].split('/'); // '?open=<path>' is read by the Files tab
     document.querySelectorAll('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === (name === 'run' ? 'runs' : name)));
     // Fresh container per navigation: in-flight renders of the previous page write into a detached node.
     const view = el('div', { class: 'stack', style: 'gap:0' });
@@ -211,9 +211,9 @@
           el('dt', {}, 'Workspace'), el('dd', { class: 'mono' }, run.workspace || '–'),
           el('dt', {}, 'Started'), el('dd', {}, `${fmtTime(run.started)} · elapsed ${fmtDur(run.elapsed)}${run.pid ? ` · pid ${run.pid}` : ''}${run.exit_code != null ? ` · exit ${run.exit_code}` : ''}`),
           el('dt', {}, 'Agents'), el('dd', {}, (run.summary?.agents || []).join(', ') || '–'),
-          run.summary?.pdfs?.length ? el('dt', {}, 'PDF') : '', run.summary?.pdfs?.length ? el('dd', {}, run.summary.pdfs.map((p) => el('a', { href: `/api/runs/${id}/file?path=${encodeURIComponent(p)}`, target: '_blank' }, p + ' ↗ '))) : '',
           el('dt', {}, 'Task'), el('dd', { class: 'task-text' }, run.task || '—'),
-        )));
+        ),
+        deliverablesBox(id, run)));
     };
     renderHead();
     state.timers.push(setInterval(async () => { try { const fresh = await api(`/api/runs/${id}`); if (fresh.status !== run.status || Math.abs(fresh.elapsed - run.elapsed) > 20) { run = fresh; renderHead(); } } catch (_) { /* ignore */ } }, 5000));
@@ -318,6 +318,24 @@
     every(10000, () => render().catch(() => {}));
   }
 
+  // "Where is the final report?" — the run's outputs, with direct links, on top of the run page.
+  function deliverablesBox(id, run) {
+    const d = run.summary?.deliverables || {};
+    const fileUrl = (p) => `/api/runs/${id}/file?path=${encodeURIComponent(p)}`;
+    const openInFiles = (p) => el('a', { href: `#/run/${id}/files?open=${encodeURIComponent(p)}` }, p);
+    const rowFor = (label, node, hint) => el('div', { class: 'deliv-row' }, el('span', { class: 'deliv-label' }, label), el('span', { class: 'deliv-value' }, node), hint ? el('span', { class: 'muted small' }, hint) : '');
+    const missing = (what) => el('span', { class: 'muted' }, run.status === 'running' ? `${what} not produced yet` : `${what} not produced`);
+    const rows = [];
+    rows.push(rowFor('Paper (PDF)', d.paper
+      ? el('span', {}, el('a', { class: 'btn sm primary', href: fileUrl(d.paper.path) + '&raw=true', target: '_blank' }, '⬇ Download PDF'), ' ', openInFiles(d.paper.path), el('span', { class: 'muted small' }, ` · ${fmtBytes(d.paper.size)} · ${fmtTime(d.paper.mtime)}`))
+      : missing('PDF'), d.paper ? '' : 'written by writeup_agent to paper_workspace/final_paper.pdf once experiments are done'));
+    if (d.latex) rows.push(rowFor('LaTeX source', openInFiles(d.latex)));
+    rows.push(rowFor('Research idea', d.idea ? openInFiles(d.idea) : missing('working_idea.json')));
+    rows.push(rowFor('Experiment results', d.experiments?.length ? el('span', {}, d.experiments.map((p) => el('span', {}, openInFiles(p), ' '))) : missing('experiment_results.json'), d.figures ? `${d.figures} figure${d.figures === 1 ? '' : 's'}` : ''));
+    rows.push(rowFor('Review reports', d.reviews?.length ? el('span', {}, d.reviews.map((p) => el('span', {}, openInFiles(p), ' '))) : missing('reviewer report')));
+    return el('div', { class: 'deliverables' }, el('div', { class: 'deliv-title' }, 'Deliverables', el('span', { class: 'muted small' }, ' — everything else is under the Files tab')), ...rows);
+  }
+
   async function tabFiles(pane, id) {
     const list = el('div', { class: 'file-list' });
     const viewer = el('div', { class: 'file-view' }, el('div', { class: 'empty' }, 'Select a file'));
@@ -336,7 +354,8 @@
       const files = await api(`/api/runs/${id}/files`);
       list.innerHTML = '';
       $('#file-count').textContent = `${files.length} files`;
-      files.forEach((f) => { const n = el('div', { class: 'f', title: f.path }, el('span', {}, f.path), el('span', { class: 'sz' }, fmtBytes(f.size))); n.onclick = () => openFile(f, n); list.append(n); });
+      const want = new URLSearchParams((location.hash.split('?')[1] || '')).get('open');
+      files.forEach((f) => { const n = el('div', { class: 'f', title: f.path }, el('span', {}, f.path), el('span', { class: 'sz' }, fmtBytes(f.size))); n.onclick = () => openFile(f, n); list.append(n); if (want && f.path === want) { openFile(f, n); n.scrollIntoView({ block: 'center' }); } });
     };
     await load();
   }

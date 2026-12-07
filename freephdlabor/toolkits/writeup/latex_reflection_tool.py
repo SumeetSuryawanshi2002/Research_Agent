@@ -16,7 +16,8 @@ This tool performs deep analysis, generates recommendations, and can write impro
 import json
 import os
 from typing import Dict, Any, List, Optional, Tuple
-from smolagents import Tool, ChatMessage
+from smolagents import Tool
+from ..model_utils import chat_message
 import re
 
 # No need to import LLM functions - model is passed to constructor
@@ -454,7 +455,7 @@ Provide a structured review with:
         
         try:
             full_prompt = f"{system_prompt}\n\n{user_prompt}"
-            messages = [ChatMessage(role="user", content=full_prompt)]
+            messages = [chat_message("user", full_prompt)]
             response = model.generate(messages).content
             
             # Parse the response into structured format
@@ -643,7 +644,7 @@ CRITICAL: Generate ONLY the improved LaTeX content that preserves the EXACT same
         
         try:
             full_prompt = f"{system_prompt}\n\n{user_prompt}"
-            messages = [ChatMessage(role="user", content=full_prompt)]
+            messages = [chat_message("user", full_prompt)]
             improved_content = model.generate(messages).content
             cleaned_content = self._clean_improved_content(improved_content)
             

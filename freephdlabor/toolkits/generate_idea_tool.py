@@ -1,7 +1,8 @@
 import json
 from typing import Optional, List, Dict
-from smolagents import Tool, ChatMessage
+from smolagents import Tool
 from ..utils import extract_content_between_markers
+from .model_utils import chat_message
 
 
 class GenerateIdeaTool(Tool):
@@ -46,6 +47,10 @@ class GenerateIdeaTool(Tool):
         try:
             # Parse seed ideas
             seed_ideas = json.loads(seed_ideas_json) if seed_ideas_json else []
+            if isinstance(seed_ideas, dict):  # agents often pass {"seed_ideas": [...]} or a single idea
+                seed_ideas = seed_ideas.get("seed_ideas") or seed_ideas.get("ideas") or [seed_ideas]
+            elif not isinstance(seed_ideas, list):
+                seed_ideas = [seed_ideas]
             
             # Create the formatted string of previous ideas
             prev_ideas_string = "\n\n".join([json.dumps(idea) for idea in seed_ideas])
@@ -98,7 +103,7 @@ This JSON will be automatically parsed, so ensure the format is precise. CRITICA
                 return json.dumps({"error": "No model provided to GenerateIdeaTool"})
             
             # Generate response using the model with ChatMessage format
-            messages = [ChatMessage(role="user", content=prompt)]
+            messages = [chat_message("user", prompt)]
             response = self.model.generate(messages).content
             
             # Extract JSON content using the utility function

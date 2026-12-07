@@ -177,7 +177,60 @@ def messages(base: Path) -> List[Dict[str, Any]]:
     return out
 
 
+# Directories that hold *input* documents (downloaded literature), never the run's own outputs.
+_INPUT_DIRS = {"downloaded_papers", "papers", "literature", "references", "memory_backup", "__pycache__", ".git"}
+
+
+def _rel(base: Path, p: Path) -> str:
+    return str(p.relative_to(base)).replace("\\", "/")
+
+
+def _is_output(base: Path, p: Path) -> bool:
+    return not any(part in _INPUT_DIRS or part.startswith(".") for part in p.relative_to(base).parts[:-1])
+
+
+def deliverables(base: Path) -> Dict[str, Any]:
+    """The files a finished run is supposed to leave behind, so the UI can point at them directly.
+
+    paper: the compiled paper (paper_workspace/final_paper.pdf by convention; otherwise the newest PDF the
+    run produced, ignoring downloaded literature). idea: working_idea.json. reviews: reviewer/proofreading
+    reports. experiments: experiment_results.json files. figures: number of images outside input dirs.
+    """
+    out: Dict[str, Any] = {"paper": None, "latex": None, "idea": None, "reviews": [], "experiments": [], "figures": 0, "pdfs": []}
+    if not base.is_dir():
+        return out
+    pdfs = [p for p in base.rglob("*.pdf") if p.is_file() and _is_output(base, p)]
+    out["pdfs"] = [_rel(base, p) for p in pdfs]
+    finals = [p for p in pdfs if p.name == "final_paper.pdf"]
+    pick = finals or pdfs
+    if pick:
+        best = max(pick, key=lambda p: (p.parent.name == "paper_workspace", p.stat().st_mtime))
+        out["paper"] = {"path": _rel(base, best), "size": best.stat().st_size, "mtime": best.stat().st_mtime}
+        tex = best.with_suffix(".tex")
+        if tex.is_file():
+            out["latex"] = _rel(base, tex)
+    idea = base / "working_idea.json"
+    if not idea.is_file():
+        found = [p for p in base.rglob("working_idea.json") if _is_output(base, p)]
+        idea = found[0] if found else idea
+    if idea.is_file():
+        out["idea"] = _rel(base, idea)
+    for p in sorted(base.rglob("*"), key=lambda p: p.stat().st_mtime if p.is_file() else 0, reverse=True):
+        if not p.is_file() or not _is_output(base, p):
+            continue
+        name = p.name.lower()
+        if p.suffix.lower() in (".md", ".json", ".txt") and ("review" in name or "proofread" in name) and "memory" not in name:
+            out["reviews"].append(_rel(base, p))
+        elif name == "experiment_results.json":
+            out["experiments"].append(_rel(base, p))
+        elif p.suffix.lower() in IMAGE_EXT:
+            out["figures"] += 1
+    out["reviews"] = out["reviews"][:10]
+    out["experiments"] = out["experiments"][:10]
+    return out
+
+
 def summary(base: Path) -> Dict[str, Any]:
     agents = sorted(p.name for p in base.iterdir() if p.is_dir() and p.name.endswith("_agent")) if base.is_dir() else []
-    pdfs = [str(p.relative_to(base)).replace("\\", "/") for p in base.rglob("*.pdf")] if base.is_dir() else []
-    return {"agents": agents, "pdfs": pdfs, "files": sum(1 for _ in base.rglob("*")) if base.is_dir() else 0}
+    d = deliverables(base)
+    return {"agents": agents, "pdfs": d["pdfs"], "deliverables": d, "files": sum(1 for _ in base.rglob("*")) if base.is_dir() else 0}

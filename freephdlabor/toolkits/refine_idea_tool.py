@@ -1,7 +1,7 @@
 import json
 from typing import Optional
 from smolagents import Tool
-from smolagents.models import ChatMessage
+from .model_utils import chat_message
 from ..utils import extract_content_between_markers
 
 
@@ -90,7 +90,7 @@ ONLY INCLUDE "I am done" IF YOU ARE MAKING NO MORE CHANGES."""
                 return json.dumps({"error": "No model provided to RefineIdeaTool"})
             
             # Generate response using the model with ChatMessage format
-            messages = [ChatMessage(role="user", content=prompt)]
+            messages = [chat_message("user", prompt)]
             response = self.model.generate(messages).content
             
             # Extract JSON content using the utility function

@@ -21,6 +21,11 @@ MANAGER_OPERATING_RULES = """## OPERATING RULES (read first, they override every
    A summary of ideas, a code snippet or a how-to text is never an acceptable final answer.
 5. If a tool or agent call fails, do not work around it by doing the work yourself: adjust the
    delegation (clearer task, smaller scope, different agent) and try again.
+6. ONE agent call per code block. Call an agent, print its report, end the block; look at the report
+   and the workspace files in the next step, then decide the next call. Never chain the whole
+   pipeline (ideation + experimentation + writeup ...) in a single block: if anything fails halfway
+   you lose the context, and an agent can run for minutes to hours (there is no time limit on a
+   block, so never "optimise" delegations to fit a time budget).
 
 """
 
