@@ -25,3 +25,11 @@ def test_manager_imports_exclude_ml_libraries():
     assert "transformers" not in got and "datasets" not in got and "wandb" not in got and "torch" not in got
     assert {"json", "os", "yaml"} <= set(got)
     assert set(got) == set(MANAGER_AUTHORIZED_IMPORTS)
+
+
+def test_ideation_rules_come_first_and_forbid_premature_final_answer():
+    from freephdlabor.prompts.ideation_instructions import IDEATION_INSTRUCTIONS, IDEATION_OPERATING_RULES
+
+    assert IDEATION_INSTRUCTIONS.startswith(IDEATION_OPERATING_RULES)
+    assert "NEVER call `final_answer` in the same code block" in IDEATION_OPERATING_RULES
+    assert "working_idea.json" in IDEATION_OPERATING_RULES

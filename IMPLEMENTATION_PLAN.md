@@ -436,6 +436,10 @@ Findings worth keeping
   `content[0]["text"]`. All tools now use `toolkits.model_utils.chat_message()` (list content); a test greps for
   regressions. The same run also showed the VLM tool rejecting bare filenames from a directory listing and being
   handed a directory: it now resolves unique basenames anywhere in the workspace and expands directories.
+- Fourth run (topic "what causes pneumonia"): the ideation agent put web_search, arXiv, GenerateIdeaTool and
+  `final_answer` in ONE code block, so its answer was written before any result existed. Ideation now has operating
+  rules like the manager's: one tool per block, never `final_answer` next to a tool call, the idea is the tool's JSON,
+  save it to `working_idea.json` before answering, and turn a plain question into one RunExperimentTool experiment.
 - Panel: run page gained a **Deliverables** box (PDF download, LaTeX, idea, experiment results, reviews) that ignores
   downloaded literature; the Files tab accepts `?open=<path>`.
 

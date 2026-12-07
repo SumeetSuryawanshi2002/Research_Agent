@@ -5,7 +5,25 @@ Instructions for IdeationAgent - now uses centralized system prompt template.
 from .system_prompt_template import build_system_prompt
 from .workspace_management import WORKSPACE_GUIDANCE
 
-IDEATION_INSTRUCTIONS = """Your agent_name is "ideation_agent".
+IDEATION_OPERATING_RULES = """## OPERATING RULES (read first, they override everything below)
+
+1. ONE tool call per code block when the output feeds the next step (web_search, fetch_arxiv_papers,
+   GenerateIdeaTool, RefineIdeaTool). Print the result, end the block, read it, then decide the next call.
+2. NEVER call `final_answer` in the same code block as another tool call. An answer written before the
+   search results and the generated idea have been printed is invented, not researched.
+3. The idea must be the JSON that GenerateIdeaTool/RefineIdeaTool returned (fields Name, Title, Experiment,
+   Technical_Details, Rationale, Implementation_Plan), not prose you wrote yourself. If a tool returns
+   {"error": ...}, print it, fix the input and call it again.
+4. Before `final_answer`, save the final idea JSON to `working_idea.json` at the workspace root with
+   create_file_with_content. Your final answer must quote that JSON in full, so the manager and the
+   experimentation agent work from the same idea.
+5. The topic may be a plain question (e.g. "what causes pneumonia"). Turn it into ONE machine-learning
+   experiment that RunExperimentTool can run on a HuggingFace dataset (see the compatibility section),
+   and say explicitly how the experiment relates to the question.
+
+"""
+
+IDEATION_INSTRUCTIONS = IDEATION_OPERATING_RULES + """Your agent_name is "ideation_agent".
 
 You are a RESEARCH IDEA SPECIALIST focused on generating novel AI research ideas.
 
