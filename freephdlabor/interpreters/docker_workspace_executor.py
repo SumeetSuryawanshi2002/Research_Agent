@@ -12,15 +12,63 @@ Limitations (smolagents 1.26):
   ``docker/Dockerfile.agent-kernel`` (built automatically on first use) and extend it as needed.
 
 Enable with ``executor: docker`` in the LLM profile (exported as FREEPHDLABOR_EXECUTOR=docker).
+
+Ports: smolagents binds the kernel gateway to a fixed host port (8888) by default, which clashes
+with anything else on that port (SearXNG, Jupyter) and between the worker agents themselves, since
+each builds its own executor. Here every executor gets its own free localhost port. Set
+FREEPHDLABOR_KERNEL_PORT_BASE to scan upwards from a fixed base instead of asking the OS for an
+ephemeral port (handy when a firewall whitelists a range).
 """
 
 from __future__ import annotations
 
 import os
+import socket
+import threading
 from typing import Any, Dict, List, Optional
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DEFAULT_IMAGE = os.environ.get("FREEPHDLABOR_KERNEL_IMAGE", "freephdlabor-kernel")
+
+
+_PORT_LOCK = threading.Lock()
+_PORTS_IN_USE: set = set()
+
+
+def _port_is_free(host: str, port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind((host, port))
+        except OSError:
+            return False
+    return True
+
+
+def allocate_kernel_port(host: str = "127.0.0.1", base: Optional[int] = None, span: int = 200) -> int:
+    """Pick a free TCP port on ``host`` for a kernel gateway, never handing out the same one twice.
+
+    With ``base`` (or FREEPHDLABOR_KERNEL_PORT_BASE) set, ports ``base .. base+span`` are tried in
+    order; otherwise the OS chooses an ephemeral port.
+    """
+    env_base = os.environ.get("FREEPHDLABOR_KERNEL_PORT_BASE")
+    if base is None and env_base:
+        base = int(env_base)
+    with _PORT_LOCK:
+        if base is not None:
+            for port in range(base, base + span):
+                if port not in _PORTS_IN_USE and _port_is_free(host, port):
+                    _PORTS_IN_USE.add(port)
+                    return port
+            raise RuntimeError(f"no free kernel port in {base}-{base + span - 1} on {host}")
+        for _ in range(50):
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.bind((host, 0))
+                port = sock.getsockname()[1]
+            if port not in _PORTS_IN_USE:
+                _PORTS_IN_USE.add(port)
+                return port
+        raise RuntimeError(f"could not allocate a free kernel port on {host}")
 
 
 def _dockerfile_content() -> Optional[str]:
@@ -38,9 +86,17 @@ def make_docker_workspace_executor(
     image_name: str = DEFAULT_IMAGE,
     build_new_image: Optional[bool] = None,
     extra_run_kwargs: Optional[Dict[str, Any]] = None,
+    host: str = "127.0.0.1",
+    port: Optional[int] = None,
 ):
-    """Return a configured ``DockerExecutor`` with the workspace mounted read-write."""
+    """Return a configured ``DockerExecutor`` with the workspace mounted read-write.
+
+    ``port`` defaults to a free port on ``host`` (see :func:`allocate_kernel_port`).
+    """
     from smolagents import DockerExecutor
+
+    if port is None:
+        port = allocate_kernel_port(host)
 
     workspace_abs = os.path.abspath(workspace_dir)
     host_path = workspace_abs
@@ -68,6 +124,8 @@ def make_docker_workspace_executor(
     executor = DockerExecutor(
         additional_imports=list(additional_authorized_imports or []),
         logger=logger,
+        host=host,
+        port=port,
         image_name=image_name,
         build_new_image=build_new_image,
         container_run_kwargs=run_kwargs,

@@ -387,6 +387,9 @@ Findings worth keeping
 - Ollama + Qwen3 *thinking* variants return empty `content` when `max_tokens` is small (reasoning consumes the budget);
   `reasoning_effort: none` via LiteLLM breaks the split. Use `qwen3:*-instruct` for tool-heavy roles, or keep ≥4k max_tokens.
 - smolagents 1.26 refuses remote executors (Docker) for agents with `managed_agents` → Docker applies to workers only.
+- smolagents' `DockerExecutor` publishes the kernel on a fixed host port (8888): first panel run on the V100 failed
+  against SearXNG, and six workers would have clashed with each other → `make_docker_workspace_executor` now allocates
+  a free localhost port per executor (`FREEPHDLABOR_KERNEL_PORT_BASE` pins a range).
 - Upstream imports pull heavy optional deps at module import (crawl4ai, fasttext, camel, vllm); vllm/fasttext are not
   installable on Windows and are now guarded or unused.
 

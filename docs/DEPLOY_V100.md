@@ -183,6 +183,9 @@ their generated Python inside the `freephdlabor-kernel` image (`docker/Dockerfil
 built on first use) with the workspace bind-mounted. The manager stays on the local executor because
 smolagents does not support remote executors for agents that manage other agents. Tune
 `FREEPHDLABOR_KERNEL_MEM`, `FREEPHDLABOR_KERNEL_CPUS`, `FREEPHDLABOR_KERNEL_NO_NETWORK=1` in `.env`.
+Each worker's kernel container is published on its own free localhost port (smolagents' default of a
+fixed 8888 would clash with SearXNG and between workers); set `FREEPHDLABOR_KERNEL_PORT_BASE=5200`
+to pin them to a scanned range instead of OS-chosen ephemeral ports.
 
 ## 6. Known gaps (tracked in IMPLEMENTATION_PLAN.md)
 
