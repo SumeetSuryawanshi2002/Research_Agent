@@ -178,14 +178,19 @@ Interrupt a run: `nc 127.0.0.1 5001` then type `interrupt`, your instruction, tw
 
 ## 5. Running agent code in Docker
 
-Set `executor: docker` in the profile (the V100 profiles already do). Worker agents then execute
-their generated Python inside the `freephdlabor-kernel` image (`docker/Dockerfile.agent-kernel`,
-built on first use) with the workspace bind-mounted. The manager stays on the local executor because
-smolagents does not support remote executors for agents that manage other agents. Tune
-`FREEPHDLABOR_KERNEL_MEM`, `FREEPHDLABOR_KERNEL_CPUS`, `FREEPHDLABOR_KERNEL_NO_NETWORK=1` in `.env`.
-Each worker's kernel container is published on its own free localhost port (smolagents' default of a
-fixed 8888 would clash with SearXNG and between workers); set `FREEPHDLABOR_KERNEL_PORT_BASE=5200`
-to pin them to a scanned range instead of OS-chosen ephemeral ports.
+The profiles ship with `executor: local`: every agent runs its Python through
+`WorkspacePythonExecutor` on the host, inside the run's workspace folder.
+
+`executor: docker` exists but is **experimental and currently falls back to local**. smolagents'
+remote executor ships the source of every tool into the kernel container and runs the tools there,
+which requires tools without required constructor arguments and without host dependencies.
+freephdlabor's tools take `working_dir`, call LaTeX, read the workspace and spawn the experiment
+subprocess, so the launcher logs `docker executor requested but N tool(s) are not remote-safe` and
+uses the local executor. The sandboxing that matters, isolating the ML code the experiment runner
+generates, is planned at the `RunExperimentTool` subprocess (see IMPLEMENTATION_PLAN.md). The kernel
+image (`docker/Dockerfile.agent-kernel`) and its limits (`FREEPHDLABOR_KERNEL_MEM`,
+`FREEPHDLABOR_KERNEL_CPUS`, `FREEPHDLABOR_KERNEL_NO_NETWORK=1`, `FREEPHDLABOR_KERNEL_PORT_BASE`) stay
+in place for that work.
 
 ## 6. Known gaps (tracked in IMPLEMENTATION_PLAN.md)
 

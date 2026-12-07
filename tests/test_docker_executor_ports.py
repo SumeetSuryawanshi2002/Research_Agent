@@ -66,3 +66,46 @@ def test_executor_explicit_port(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "smolagents", fake)
     dwe.make_docker_workspace_executor(str(tmp_path), [], logger=None, port=9123)
     assert captured["port"] == 9123
+
+
+def test_pip_installable_drops_stdlib_and_wildcard():
+    assert dwe.pip_installable(["json", "warnings", "os.path", "*", "numpy", "numpy.linalg", "sklearn"]) == ["numpy", "sklearn"]
+
+
+def test_remote_unsafe_tools_flags_required_init_args():
+    from smolagents import Tool
+
+    class NeedsDir(Tool):
+        name = "needs_dir"
+        description = "x"
+        inputs = {"p": {"type": "string", "description": "p"}}
+        output_type = "string"
+
+        def __init__(self, working_dir):
+            super().__init__()
+            self.working_dir = working_dir
+
+        def forward(self, p: str) -> str:
+            return p
+
+    class Plain(Tool):
+        name = "plain"
+        description = "x"
+        inputs = {"p": {"type": "string", "description": "p"}}
+        output_type = "string"
+
+        def forward(self, p: str) -> str:
+            return p
+
+    problems = dwe.remote_unsafe_tools({"needs_dir": NeedsDir("/tmp"), "plain": Plain(), "agent": object()})
+    assert set(problems) == {"needs_dir", "agent"}
+    assert "working_dir" in problems["needs_dir"]
+
+
+def test_freephdlabor_tools_are_not_remote_safe():
+    """Documents why the V100 profiles default to the local executor."""
+    import freephdlabor.utils  # noqa: F401
+    from freephdlabor.toolkits.general_tools.file_editing.file_editing_tools import SeeFile
+
+    problems = dwe.remote_unsafe_tools({"see_file": SeeFile(working_dir=".")})
+    assert "see_file" in problems

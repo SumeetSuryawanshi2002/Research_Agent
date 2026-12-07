@@ -2,7 +2,7 @@
 # V100 = compute capability 7.0: fp16 only (no bf16), no FlashAttention-2, no AWQ/Marlin kernels.
 # Use GPTQ-Int4 checkpoints or plain fp16 models that fit. See docker/compose.v100.yaml and docs/DEPLOY_V100.md.
 open_only: true
-executor: docker
+executor: local   # docker is experimental: smolagents runs tools inside the remote kernel, which freephdlabor's host-side tools cannot do
 
 endpoints:
   vllm_main:

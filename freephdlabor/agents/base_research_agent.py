@@ -138,12 +138,25 @@ class BaseResearchAgent(CodeAgent):
                 self.logger.log(f"[{self.name}] skipping authorized imports not installed: {', '.join(missing)}", level=1)
                 self.additional_authorized_imports = [m for m in self.additional_authorized_imports if m not in missing]
             if os.environ.get("FREEPHDLABOR_EXECUTOR", "local").lower() == "docker":
-                from ..interpreters.docker_workspace_executor import make_docker_workspace_executor
-                return make_docker_workspace_executor(
-                    workspace_dir=self.workspace_dir,
-                    additional_authorized_imports=self.additional_authorized_imports,
-                    logger=self.logger,
-                )
+                from ..interpreters.docker_workspace_executor import make_docker_workspace_executor, remote_unsafe_tools
+                # smolagents runs *tools* inside a remote kernel too, so every tool must be
+                # re-creatable there. Ours are host-side (working_dir, LaTeX, subprocesses):
+                # fall back to the local executor instead of failing at the first run() call.
+                reasons = {}
+                if getattr(self, "managed_agents", None):
+                    reasons["<managed agents>"] = "remote executors cannot call managed agents"
+                reasons.update(remote_unsafe_tools(getattr(self, "tools", {}) or {}))
+                if reasons:
+                    shown = "; ".join(f"{k}: {v}" for k, v in list(reasons.items())[:3])
+                    self.logger.log(
+                        f"[{self.name}] docker executor requested but {len(reasons)} tool(s) are not remote-safe "
+                        f"({shown}); using the local workspace executor", level=1)
+                else:
+                    return make_docker_workspace_executor(
+                        workspace_dir=self.workspace_dir,
+                        additional_authorized_imports=self.additional_authorized_imports,
+                        logger=self.logger,
+                    )
             return WorkspacePythonExecutor(
                 workspace_dir=self.workspace_dir,
                 additional_authorized_imports=self.additional_authorized_imports

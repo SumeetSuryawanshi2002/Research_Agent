@@ -387,6 +387,13 @@ Findings worth keeping
 - Ollama + Qwen3 *thinking* variants return empty `content` when `max_tokens` is small (reasoning consumes the budget);
   `reasoning_effort: none` via LiteLLM breaks the split. Use `qwen3:*-instruct` for tool-heavy roles, or keep ≥4k max_tokens.
 - smolagents 1.26 refuses remote executors (Docker) for agents with `managed_agents` → Docker applies to workers only.
+- **Docker agent executor is a dead end with smolagents 1.26 for this tool set** (first real V100 run, 2026-12-07):
+  the remote executor serialises every tool's source into the kernel (`send_tools` -> `validate_tool_attributes`)
+  and runs tools *there*. Tools with required `__init__` args (`working_dir`) fail validation (`SeeFile` crashed the
+  manager's first step), and host-side tools (LaTeX, VLM client, `RunExperimentTool` subprocess) could not run in the
+  kernel anyway. Decision: `executor: local` for all profiles; `BaseResearchAgent` falls back to local with a warning
+  when docker is requested for an agent with non-remote-safe tools. Sandboxing moves to the experiment subprocess
+  (Phase 1 remainder), which is where generated ML code actually runs.
 - smolagents' `DockerExecutor` publishes the kernel on a fixed host port (8888): first panel run on the V100 failed
   against SearXNG, and six workers would have clashed with each other → `make_docker_workspace_executor` now allocates
   a free localhost port per executor (`FREEPHDLABOR_KERNEL_PORT_BASE` pins a range).

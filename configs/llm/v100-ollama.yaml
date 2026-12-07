@@ -5,7 +5,7 @@
 # Keep the number of distinct models small: every extra model costs its weights plus its own cache, and with
 # OLLAMA_NUM_PARALLEL=2 the 32B alone took 39 GB and loads started failing on fragmented cards.
 open_only: true
-executor: docker
+executor: local   # docker is experimental: smolagents runs tools inside the remote kernel, which freephdlabor's host-side tools cannot do
 
 endpoints:
   ollama:

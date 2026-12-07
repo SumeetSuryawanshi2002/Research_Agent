@@ -38,8 +38,8 @@ flowchart TB
     end
 
     subgraph EXEC["Code execution"]
-        LOCAL["WorkspacePythonExecutor<br/>manager, local process"]
-        DOCKER["DockerExecutor sandbox<br/>freephdlabor-kernel image, one container per worker<br/>8 GB RAM, 4 CPUs, cap_drop ALL, own free port"]
+        LOCAL["WorkspacePythonExecutor<br/>all agents, host process, cwd = workspace"]
+        DOCKER["DockerExecutor sandbox (experimental)<br/>freephdlabor-kernel image, falls back to local:<br/>smolagents runs tools inside the kernel"]
     end
 
     subgraph MODEL["Model layer"]
@@ -73,8 +73,8 @@ flowchart TB
     WRI --> T_TEX & T_VLM
     REV --> T_VLM
     PRO --> T_TEX & T_VLM
-    MGR --> LOCAL
-    IDE & EXP & RES & WRI & REV & PRO --> DOCKER
+    MGR & IDE & EXP & RES & WRI & REV & PRO --> LOCAL
+    LOCAL -. "executor: docker" .-> DOCKER
     T_LIT --> SX --> CR --> RR
     ORCH --> MF --> LL --> OLL & VLLM
     T_EXP -- "OpenAI-compatible /v1" --> OLL
@@ -88,9 +88,10 @@ flowchart TB
 
 **Reading the diagram.** An operator starts a run from the CLI or the control panel. The manager
 is a smolagents `CodeAgent`: it reasons in Python, and delegating to a worker is a function call
-in that Python. Workers do the same with their domain tools. Every agent's Python runs in an
-executor: the manager in-process, each worker inside its own Docker container with the workspace
-bind-mounted. All language-model calls go through one model factory that maps the agent's role to
+in that Python. Workers do the same with their domain tools. Every agent's Python runs through the
+workspace executor on the host, with the run's folder as working directory. The Docker executor is
+experimental: smolagents would run the tools inside the container as well, which our host-side tools
+cannot do, so the launcher falls back to local; the planned sandbox is around the experiment subprocess. All language-model calls go through one model factory that maps the agent's role to
 an open-weight model on our own Ollama (or vLLM) server, which in turn sits on four V100s. The
 workspace folder is the shared state: agents hand each other files, not chat messages, and the
 control panel reads the same folder to show progress.
@@ -334,7 +335,7 @@ uses, so a proprietary model name is refused in the UI exactly as it would be on
 | Models | Qwen3 32B / Coder 30B / VL 4B / Embedding 0.6B, Mistral Small 24B | See section 3 | Apache-2.0 |
 | Experiment engine | **AI-Scientist-v2** (vendored under `external_tools/run_experiment_tool/`) | Best-first tree search over generated experiment code, four stages, plot analysis | Apache-2.0 |
 | ML stack inside experiments | PyTorch, transformers, datasets, scikit-learn, numpy, pandas, matplotlib, seaborn, scipy | Code the agents write and run | BSD/Apache |
-| Code sandbox | **Docker** + Jupyter Kernel Gateway image `freephdlabor-kernel` | Isolated per-worker Python with resource limits; workspace bind-mounted | Apache-2.0 |
+| Code sandbox | **Docker** + Jupyter Kernel Gateway image `freephdlabor-kernel` | Experimental agent sandbox (falls back to local, see section 1); target is the experiment subprocess | Apache-2.0 |
 | Web search | **SearXNG** | Self-hosted meta-search, JSON API | AGPL-3.0 |
 | Scraping | **crawl4ai** + Playwright Chromium | Fetch and convert pages to markdown | Apache-2.0 |
 | Reranking | Ollama `/api/embed` + torch cosine | Replaces Infinity embedding server | MIT |
@@ -392,6 +393,6 @@ Research_Agent/
 * **Model calls** flow through one factory so a single YAML line changes which model plays a role.
 * **Observability** flows out of the same workspace: step backups, LLM call log, console, and
   optional Phoenix traces are all written by the run itself and only read by the panel.
-* **Safety boundaries**: worker code runs in Docker with dropped capabilities and resource limits;
-  the open-only policy blocks proprietary endpoints; the panel binds to localhost and is reached over
+* **Safety boundaries**: the open-only policy blocks proprietary endpoints; agent Python is confined to
+  the workspace folder and an import allow-list, and the experiment subprocess is the planned Docker boundary; the panel binds to localhost and is reached over
   an SSH tunnel.

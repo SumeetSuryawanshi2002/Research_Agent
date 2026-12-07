@@ -5,9 +5,17 @@ Wraps ``smolagents.DockerExecutor`` (a Jupyter kernel inside a container) so tha
 Python runs isolated from the host, with the agent workspace bind-mounted at the same absolute
 path as on the host (so file paths in observations stay valid for the other agents).
 
-Limitations (smolagents 1.26):
-* an agent that *manages* other agents cannot use a remote executor; ``BaseResearchAgent``
-  therefore only switches workers to Docker and keeps the manager on the local executor;
+Limitations (smolagents 1.26), and why this is **experimental** for freephdlabor:
+* a remote executor does not only run the agent's own Python in the container: smolagents ships
+  the *source of every tool* into the kernel and runs the tools there too (``send_tools``). That
+  requires every tool to pass ``validate_tool_attributes`` (no required ``__init__`` arguments, no
+  module-level imports used in methods) and to be runnable without the host venv, the workspace
+  path, LaTeX or Docker. freephdlabor's tools (``working_dir`` everywhere, ``RunExperimentTool``,
+  LaTeX compiler, VLM client) are host-side tools, so ``BaseResearchAgent`` falls back to the local
+  executor, with a warning, for any agent whose tools are not remote-safe (see
+  :func:`remote_unsafe_tools`). Sandboxing of generated ML code therefore belongs at the
+  ``RunExperimentTool`` subprocess, not at the agent executor;
+* an agent that *manages* other agents cannot use a remote executor at all;
 * the container needs the Python packages the agent's tools import. Use
   ``docker/Dockerfile.agent-kernel`` (built automatically on first use) and extend it as needed.
 
@@ -24,6 +32,7 @@ from __future__ import annotations
 
 import os
 import socket
+import sys
 import threading
 from typing import Any, Dict, List, Optional
 
@@ -69,6 +78,37 @@ def allocate_kernel_port(host: str = "127.0.0.1", base: Optional[int] = None, sp
                 _PORTS_IN_USE.add(port)
                 return port
         raise RuntimeError(f"could not allocate a free kernel port on {host}")
+
+
+def remote_unsafe_tools(tools: Dict[str, Any]) -> Dict[str, str]:
+    """Return ``{tool_name: reason}`` for tools smolagents could not re-create inside a remote kernel."""
+    from smolagents.tool_validation import validate_tool_attributes
+    from smolagents.tools import Tool
+
+    problems: Dict[str, str] = {}
+    for name, tool in tools.items():
+        if not isinstance(tool, Tool):
+            problems[name] = "not a Tool (managed agent)"
+            continue
+        try:
+            validate_tool_attributes(tool.__class__)
+        except Exception as exc:  # noqa: BLE001
+            first = str(exc).strip().splitlines()
+            problems[name] = first[1] if len(first) > 1 else (first[0] if first else "validation failed")
+    return problems
+
+
+def pip_installable(imports: Optional[List[str]]) -> List[str]:
+    """Drop stdlib modules and wildcards: smolagents pip-installs every name it is given."""
+    stdlib = getattr(sys, "stdlib_module_names", set())
+    out: List[str] = []
+    for name in imports or []:
+        root = name.split(".")[0]
+        if name == "*" or root in stdlib or root in sys.builtin_module_names:
+            continue
+        if root not in out:
+            out.append(root)
+    return out
 
 
 def _dockerfile_content() -> Optional[str]:
@@ -122,7 +162,7 @@ def make_docker_workspace_executor(
         build_new_image = os.environ.get("FREEPHDLABOR_KERNEL_REBUILD", "0") == "1"
 
     executor = DockerExecutor(
-        additional_imports=list(additional_authorized_imports or []),
+        additional_imports=pip_installable(additional_authorized_imports),
         logger=logger,
         host=host,
         port=port,
