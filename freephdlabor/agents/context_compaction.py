@@ -386,9 +386,13 @@ class AutomaticContextCompactor:
             step_number: The step number for tracking
         """
         try:
-            # Create backup entry
+            # Create backup entry. Every agent of a run appends to the same file (they share workspace_dir), so the
+            # entry must say which agent took the step and which launcher process it belongs to (a resumed run
+            # starts its step numbers from 1 again); the control panel groups the timeline by both.
             backup_entry = {
                 'timestamp': time.time(),
+                'agent': getattr(self.agent, 'agent_name', None) or getattr(self.agent, 'name', None),
+                'pid': os.getpid(),
                 'step_number': step_number,
                 'step_type': type(step).__name__,
                 'data': self._serialize_action_step(step)

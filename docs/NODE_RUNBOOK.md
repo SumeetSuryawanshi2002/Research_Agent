@@ -1,0 +1,156 @@
+# Node runbook: starting the services on the V100 node
+
+Everything runs in `screen` sessions under the `cdac_mumbai` account, so a reboot of the node removes all of
+them. Start them in the order below. Each step says how to check that it worked.
+
+| Service | screen name | Port | Purpose |
+|---|---|---|---|
+| Private Ollama | `ollama-research` | 11435 | serves qwen3:32b, qwen3-coder:30b, mistral-small:24b, qwen3-vl:4b, qwen3-embedding:0.6b on GPUs 4–7 |
+| SearXNG | `searxng` | 8888 | web search backend for the `web_search` tool |
+| Control panel | `panel` | 8765 | FastAPI UI (`python -m ui`), reached through an SSH tunnel |
+
+Each service is started the same way: open a named screen with `screen -S <name>`, type the commands inside it,
+and detach with **Ctrl+A then D** once the service is listening. The service keeps running; `screen -r <name>`
+brings it back. (A detached one-liner, `screen -dmS <name> bash -lc "..."`, also works but is easy to mangle when
+pasted; if the prompt turns into `>`, bash is waiting for a quote: press Ctrl+C.)
+
+The other team's Ollama on port **11434** (GPUs 0–2) is not ours. Never stop, restart or reconfigure it.
+
+## 0. Connect and check the GPUs
+
+From the laptop (the `-L` opens the tunnel for the panel at the same time):
+
+```bash
+ssh -L 8765:127.0.0.1:8765 cdac_mumbai@10.252.6.73
+```
+
+On the node:
+
+```bash
+nvidia-smi --query-gpu=index,memory.used,memory.total --format=csv
+screen -ls
+```
+
+Cards 4–7 should be (nearly) empty. After a reboot other users' jobs may have landed on different cards; if 4–7
+are busy, change `CUDA_VISIBLE_DEVICES` in step 1 to the free ones.
+
+## 1. Private Ollama (port 11435)
+
+```bash
+screen -S ollama-research
+```
+
+Inside the screen:
+
+```bash
+OLLAMA_HOST=127.0.0.1:11435 OLLAMA_MODELS=/data/cdac_mumbai/Sumeet/ollama-models CUDA_VISIBLE_DEVICES=4,5,6,7 OLLAMA_CONTEXT_LENGTH=32768 OLLAMA_NUM_PARALLEL=1 OLLAMA_MAX_LOADED_MODELS=4 OLLAMA_KEEP_ALIVE=24h ollama serve
+```
+
+Wait for "Listening on 127.0.0.1:11435", then Ctrl+A, D.
+
+If `ollama` is not on PATH, use the full path of the release tarball binary (for example `~/ollama/bin/ollama`).
+
+Check (wait 10–20 s first):
+
+```bash
+curl -s http://127.0.0.1:11435/api/tags | python3 -m json.tool | grep '"name"'
+```
+
+All five models should be listed. Optional: preload the manager model so the first run does not wait for it.
+
+```bash
+OLLAMA_HOST=127.0.0.1:11435 ollama run qwen3:32b "" 
+```
+
+## 2. SearXNG (port 8888)
+
+```bash
+screen -S searxng
+```
+
+Inside the screen:
+
+```bash
+cd /data/cdac_mumbai/Sumeet/searxng
+source venv/bin/activate
+SEARXNG_SETTINGS_PATH=~/searxng-settings.yml SEARXNG_DEBUG=1 python -m searx.webapp
+```
+
+Wait for the "Running on http://127.0.0.1:8888" line, then Ctrl+A, D.
+
+`SEARXNG_DEBUG=1` is required: without it the built-in server exits immediately. If the settings file was moved
+along with the SearXNG checkout, point `SEARXNG_SETTINGS_PATH` at its new location.
+
+Check:
+
+```bash
+curl -s "http://127.0.0.1:8888/search?q=test&format=json" | head -c 300
+```
+
+## 3. Control panel (port 8765)
+
+```bash
+cd /data/cdac_mumbai/Sumeet/Research_Agent && git pull
+```
+
+```bash
+screen -S panel
+```
+
+Inside the screen:
+
+```bash
+cd /data/cdac_mumbai/Sumeet/Research_Agent
+source venv/bin/activate
+python -m ui
+```
+
+Wait for "Uvicorn running on http://127.0.0.1:8765", then Ctrl+A, D.
+
+Check on the node:
+
+```bash
+curl -s http://127.0.0.1:8765/api/health | head -c 400
+```
+
+Then open <http://127.0.0.1:8765> in the laptop browser (the tunnel from step 0 must be open). The Health page
+shows the Ollama endpoint, SearXNG and GPU memory.
+
+## 4. Verify the whole stack (optional, 1–2 min)
+
+```bash
+cd /data/cdac_mumbai/Sumeet/Research_Agent && source venv/bin/activate
+python scripts/smoke_cuda.py
+python scripts/smoke_models.py
+python scripts/smoke_search.py --no-pro
+```
+
+## 5. Resume the interrupted run
+
+A run does not survive a reboot, but its workspace under `results/` does. In the panel, open **Runs**, click the
+run that was in progress (it shows as `ended`), press **Resume**, and give the same task or a short instruction
+such as "continue from where you stopped". A new launcher starts on the same workspace and the agents reload their
+memory files.
+
+## 6. Everyday screen commands
+
+```bash
+screen -ls                      # list sessions
+screen -r panel                 # attach (Ctrl+A then D to detach without stopping)
+screen -S panel -X quit         # stop a session
+```
+
+To restart the panel after pulling code changes to `ui/` or `freephdlabor/interpreters/`:
+
+```bash
+screen -r panel        # then Ctrl+C to stop uvicorn, and start it again:
+python -m ui           # Ctrl+A, D to detach
+```
+
+Prompt-only changes (files under `freephdlabor/prompts/`) need no restart: every run is a fresh launcher process.
+
+## 7. Stop everything (ours only)
+
+```bash
+screen -S panel -X quit; screen -S searxng -X quit; screen -S ollama-research -X quit
+```

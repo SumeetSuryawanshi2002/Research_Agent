@@ -257,30 +257,120 @@
     }
   }
 
-  async function tabSteps(pane, id) {
+  const AGENT_COLORS = { manager_agent: '#93c5fd', ideation_agent: '#c4b5fd', experimentation_agent: '#fdba74', resource_preparation_agent: '#5eead4', writeup_agent: '#86efac', reviewer_agent: '#fcd34d', proofreading_agent: '#f9a8d4', typocheck_agent: '#f9a8d4' };
+  const agentColor = (a) => AGENT_COLORS[a] || '#cbd5e1';
+  const agentTag = (a, extra = '') => el('span', { class: `agent-tag ${extra}`, style: `--c:${agentColor(a)}` }, (a || '?').replace(/_agent$/, ''));
+  const shortTask = (t, n = 160) => (t && t.length > n ? t.slice(0, n) + '…' : t || '');
+  const ago = (sec) => (sec == null ? '' : sec < 90 ? `${Math.round(sec)} s ago` : sec < 5400 ? `${Math.round(sec / 60)} min ago` : `${(sec / 3600).toFixed(1)} h ago`);
+
+  function stepSummary(s) {
+    // One line that says what the step did, so the timeline reads without opening every step.
+    if (s.error) return el('span', { class: 'sum err-text' }, '✗ ' + String(s.error).split('\n')[0].slice(0, 160));
+    if (s.delegations && s.delegations.length) return el('span', { class: 'sum' }, ...s.delegations.map((d) => el('span', { class: 'deleg' }, '→ ', agentTag(d.agent), el('span', { class: 'task' }, shortTask(d.task)))));
+    if (s.is_final_answer) return el('span', { class: 'sum ok-text' }, '✓ final answer' + (s.thought ? ' · ' + shortTask(s.thought, 120) : ''));
+    const tools = (s.tools || []).length ? el('span', { class: 'tools' }, ...s.tools.map((t) => el('code', {}, t))) : '';
+    return el('span', { class: 'sum' }, tools, s.thought ? el('span', { class: 'muted' }, shortTask(s.thought, 140)) : (tools ? '' : el('span', { class: 'muted' }, 'no code')));
+  }
+
+  function stepCard(s, open, opts = {}) {
+    const body = el('div', { class: 'step-body' },
+      s.error ? el('div', {}, el('h4', {}, 'Error'), el('pre', { class: 'err' }, s.error)) : '',
+      s.delegations && s.delegations.length ? el('div', {}, el('h4', {}, 'Delegated'), ...s.delegations.map((d) => el('div', { class: 'deleg-full' }, agentTag(d.agent), el('span', {}, d.task || '(no task text found)')))) : '',
+      s.model_output ? el('div', {}, el('h4', {}, 'Model output'), el('pre', {}, s.model_output)) : '',
+      s.tool_calls ? el('div', {}, el('h4', {}, 'Tool calls'), el('pre', {}, s.tool_calls)) : '',
+      s.observations ? el('div', {}, el('h4', {}, 'Observations'), el('pre', {}, s.observations)) : '');
+    const stepEl = el('div', { class: `step ${opts.nested ? 'nested' : ''} ${s.error ? 'has-error' : ''}`, 'data-key': s.key, 'data-open': open.has(s.key) ? '1' : '0' });
+    body.classList.toggle('hidden', !open.has(s.key));
+    stepEl.append(el('div', { class: 'step-head', onclick: () => { const o = stepEl.dataset.open === '1'; stepEl.dataset.open = o ? '0' : '1'; body.classList.toggle('hidden', o); } },
+      agentTag(s.agent), el('span', { class: 'num' }, `#${s.step ?? '?'}`),
+      stepSummary(s), el('span', { class: 'grow' }),
+      el('span', { class: 'muted small nowrap' }, s.start ? fmtTime(s.start) : ''), el('span', { class: 'muted small nowrap dur' }, fmtDur(s.duration))), body);
+    return stepEl;
+  }
+
+  function nowBox(act, run) {
+    const box = el('div', { class: 'card now-box' });
+    const c = act.current;
+    const running = act.running || run.status === 'running';
+    if (!running) {
+      const last = act.last_call;
+      box.append(el('div', { class: 'card-body row' }, pill(run.status || 'ended'), el('span', { class: 'muted' }, last ? `Last model call by ` : 'No model calls logged.'), last ? agentTag(last.agent) : '', last ? el('span', { class: 'muted' }, `${fmtTime(last.at)} (${ago(last.age)})`) : ''));
+      return box;
+    }
+    const lines = [];
+    if (c) {
+      const what = c.delegations.length
+        ? el('div', { class: 'now-line' }, el('span', { class: 'now-k' }, 'Delegated to'), ...c.delegations.map((d) => el('span', { class: 'deleg' }, agentTag(d.agent, 'big'), el('span', { class: 'task' }, shortTask(d.task, 260)))))
+        : el('div', { class: 'now-line' }, el('span', { class: 'now-k' }, 'Running'), c.tools.length ? el('span', { class: 'tools' }, ...c.tools.map((t) => el('code', {}, t))) : el('span', { class: 'muted' }, 'a code block'), c.thought ? el('span', { class: 'muted' }, shortTask(c.thought, 200)) : '');
+      lines.push(el('div', { class: 'now-line' }, el('span', { class: 'now-k' }, 'Manager'), el('span', {}, `step #${c.step}`, c.session > 1 ? el('span', { class: 'badge' }, `session ${c.session}`) : ''), el('span', { class: 'muted' }, `in progress since ${fmtTime(c.since)} · ${fmtDur(act.now - c.since)}`)), what);
+      if (c.delegations.length) lines.push(el('div', { class: 'now-line' }, el('span', { class: 'now-k' }, 'Worker progress'), el('span', {}, `${c.worker_steps_done} step${c.worker_steps_done === 1 ? '' : 's'} finished in this delegation`, c.worker_errors ? el('span', { class: 'badge red' }, `${c.worker_errors} with errors`) : '')));
+    } else {
+      lines.push(el('div', { class: 'now-line' }, el('span', { class: 'now-k' }, 'Manager'), el('span', { class: 'muted' }, 'between steps (no model call since its last finished step)')));
+    }
+    const last = act.last_call;
+    lines.push(el('div', { class: 'now-line' }, el('span', { class: 'now-k' }, 'Thinking now'), last ? agentTag(last.agent, 'big') : el('span', { class: 'muted' }, '–'), last ? el('span', { class: 'muted' }, `last model call ${ago(last.age)}${last.age > 1800 ? ' · a long gap usually means a tool is running (experiment, LaTeX, download)' : ''}`) : ''));
+    box.append(el('div', { class: 'card-body' }, el('div', { class: 'row', style: 'margin-bottom:8px' }, el('span', { class: 'pill running' }, 'live'), el('b', {}, 'What is happening now')), ...lines));
+    return box;
+  }
+
+  function agentsStrip(act) {
+    const row = el('div', { class: 'agents-strip' });
+    act.agents.forEach((a) => {
+      const active = act.running && act.active_agent === a.agent;
+      row.append(el('div', { class: `agent-card ${active ? 'active' : ''}`, style: `--c:${agentColor(a.agent)}` },
+        el('div', { class: 'row' }, agentTag(a.agent), active ? el('span', { class: 'pill running' }, 'active') : ''),
+        el('div', { class: 'muted small' }, `${a.steps} step${a.steps === 1 ? '' : 's'}${a.errors ? ` · ${a.errors} error${a.errors === 1 ? '' : 's'}` : ''} · busy ${fmtDur(a.busy_seconds)}`),
+        el('div', { class: 'muted small' }, a.last_call ? `last call ${ago(act.now - a.last_call)}` : 'no model calls')));
+    });
+    return row;
+  }
+
+  async function tabSteps(pane, id, run) {
     const render = async () => {
-      const steps = await api(`/api/runs/${id}/steps`);
+      const act = await api(`/api/runs/${id}/activity`);
       const open = new Set([...pane.querySelectorAll('.step[data-open="1"]')].map((s) => s.dataset.key));
+      const collapsed = new Set([...pane.querySelectorAll('.session[data-collapsed="1"]')].map((s) => s.dataset.session));
       pane.innerHTML = '';
-      if (!steps.length) return pane.append(el('div', { class: 'empty' }, 'No completed steps yet. Steps appear here as each agent finishes one.'));
-      const agents = [...new Set(steps.map((s) => s.agent))];
-      pane.append(el('div', { class: 'toolbar' }, el('span', { class: 'muted small' }, `${steps.length} steps · ${agents.length} agents`), el('span', { class: 'grow' }), el('span', { class: 'muted small' }, 'auto-refresh 10 s')));
-      steps.slice().reverse().forEach((s) => {
-        const key = `${s.agent}:${s.step}:${s.start}`;
-        const body = el('div', { class: 'step-body' },
-          s.error ? el('div', {}, el('h4', {}, 'Error'), el('pre', { class: 'err' }, s.error)) : '',
-          s.model_output ? el('div', {}, el('h4', {}, 'Model output'), el('pre', {}, s.model_output)) : '',
-          s.tool_calls ? el('div', {}, el('h4', {}, 'Tool calls'), el('pre', {}, s.tool_calls)) : '',
-          s.observations ? el('div', {}, el('h4', {}, 'Observations'), el('pre', {}, s.observations)) : '');
-        const stepEl = el('div', { class: 'step', 'data-key': key, 'data-open': open.has(key) ? '1' : '0' });
-        body.classList.toggle('hidden', !open.has(key));
-        stepEl.append(el('div', { class: 'step-head', onclick: () => { const o = stepEl.dataset.open === '1'; stepEl.dataset.open = o ? '0' : '1'; body.classList.toggle('hidden', o); } },
-          el('span', { class: 'agent' }, s.agent), el('span', { class: 'num' }, `step ${s.step ?? '?'}`), pill(s.error ? 'failed' : 'finished', s.error ? 'error' : s.type || 'ActionStep'),
-          el('span', { class: 'muted small' }, s.start ? fmtTime(s.start) : ''), el('span', { class: 'grow' }), el('span', { class: 'muted small' }, fmtDur(s.duration))), body);
-        pane.append(stepEl);
+      pane.append(nowBox(act, run));
+      const steps = act.steps;
+      if (!steps.length) return pane.append(el('div', { class: 'empty' }, 'No finished steps yet. A step is written when the agent finishes it, so the first one shows up after the manager\'s first delegation returns; the box above tracks what is running meanwhile.'));
+      pane.append(agentsStrip(act));
+      pane.append(el('div', { class: 'toolbar' }, el('span', { class: 'muted small' }, `${steps.length} finished steps · ${act.agents.length} agents · ${act.sessions.length} launcher session${act.sessions.length === 1 ? '' : 's'}`), el('span', { class: 'grow' }), el('span', { class: 'muted small' }, 'manager steps at top level, worker steps nested under the delegation that ran them · auto-refresh 10 s')));
+
+      const bySession = new Map();
+      steps.forEach((s) => { if (!bySession.has(s.session)) bySession.set(s.session, []); bySession.get(s.session).push(s); });
+      const sessions = [...bySession.keys()].sort((a, b) => b - a);
+      sessions.forEach((sid) => {
+        const list = bySession.get(sid);
+        const first = list[0], last = list[list.length - 1];
+        const isLatest = sid === sessions[0];
+        const sess = el('div', { class: 'session', 'data-session': String(sid), 'data-collapsed': collapsed.has(String(sid)) || (!isLatest && !collapsed.size && sessions.length > 1 && false) ? '1' : '0' });
+        const body = el('div', { class: 'session-body' });
+        const head = el('div', { class: 'session-head', onclick: () => { const c = sess.dataset.collapsed === '1'; sess.dataset.collapsed = c ? '0' : '1'; body.classList.toggle('hidden', !c); } },
+          el('b', {}, `Launcher session ${sid}`), sid > 1 ? el('span', { class: 'badge' }, 'resumed') : '', isLatest && act.running ? el('span', { class: 'pill running' }, 'current') : '',
+          el('span', { class: 'muted small' }, `${fmtTime(first.start)} → ${fmtTime(last.end || last.start)} · ${list.length} steps`), el('span', { class: 'grow' }), el('span', { class: 'muted small' }, sess.dataset.collapsed === '1' ? '▸' : '▾'));
+        body.classList.toggle('hidden', sess.dataset.collapsed === '1');
+
+        const children = new Map();
+        const orphans = [];
+        list.forEach((s) => { if (s.agent !== 'manager_agent') { if (s.parent) { if (!children.has(s.parent)) children.set(s.parent, []); children.get(s.parent).push(s); } else orphans.push(s); } });
+        const managers = list.filter((s) => s.agent === 'manager_agent').slice().reverse();
+        // Worker steps that belong to the manager step still in progress (not written yet) go first, under a placeholder.
+        if (orphans.length) {
+          const c = act.current;
+          const ph = el('div', { class: 'step placeholder' }, el('div', { class: 'step-head' }, agentTag('manager_agent'), el('span', { class: 'num' }, c && isLatest ? `#${c.step}` : '#?'), el('span', { class: 'sum muted' }, c && isLatest && act.running ? 'in progress (written when it finishes)' : 'step not written (run ended or was interrupted before it finished)'), el('span', { class: 'grow' }), c && isLatest ? el('span', { class: 'muted small nowrap' }, fmtTime(c.since)) : ''));
+          body.append(ph);
+          orphans.slice().reverse().forEach((s) => body.append(stepCard(s, open, { nested: true })));
+        }
+        managers.forEach((m) => {
+          body.append(stepCard(m, open));
+          (children.get(m.key) || []).slice().reverse().forEach((s) => body.append(stepCard(s, open, { nested: true })));
+        });
+        sess.append(head, body);
+        pane.append(sess);
       });
     };
-    every(10000, () => render().catch(() => {}));
+    every(10000, () => render().catch((e) => { pane.innerHTML = ''; pane.append(el('div', { class: 'empty' }, `Could not load steps: ${e.message}`)); }));
   }
 
   async function tabLlm(pane, id) {

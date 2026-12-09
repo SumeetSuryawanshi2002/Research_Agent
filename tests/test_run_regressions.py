@@ -157,3 +157,93 @@ def test_deliverables_ignore_downloaded_papers(tmp_path):
     assert d["reviews"] == ["reviewer_agent/review_report.md"]
     assert d["figures"] == 1
     assert inspect_run.summary(tmp_path)["deliverables"]["paper"]["path"] == "paper_workspace/final_paper.pdf"
+
+
+# --- Steps timeline: agent attribution, sessions, nesting, live activity -----------------------------------------
+
+def _write_timeline(ws, legacy_first=True):
+    """Two launcher sessions in one shared backup file: the first in the old format (no agent field), the second new."""
+    from datetime import datetime
+    (ws / "memory_backup").mkdir(parents=True)
+    T = 1_000_000.0
+    steps, calls = [], []
+
+    def call(agent, ts, out):
+        calls.append({"timestamp": datetime.fromtimestamp(ts).isoformat(), "agent_name": agent, "status": "success",
+                      "input": {"messages": []}, "output": {"content": out, "token_usage": {}, "duration_ms": 1}})
+
+    def step(agent, n, start, end, code, legacy, pid=None, error=None, final=False):
+        e = {"timestamp": end, "step_number": n, "step_type": "ActionStep",
+             "data": {"timing": {"start_time": start, "end_time": end}, "code_action": code, "model_output": "Thought: t\n```python\n" + code + "\n```",
+                      "tool_calls": [code], "observations": "", "error": error, "is_final_answer": final}}
+        if not legacy:
+            e["agent"], e["pid"] = agent, pid
+        steps.append(e)
+
+    m1 = 'r = ideation_agent(task="Find an idea about dropout")\nprint(r)'
+    call("manager_agent", T + 1, "```python\n" + m1 + "\n```")
+    call("ideation_agent", T + 11, "```python\nweb_search(query='x')\n```")
+    step("ideation_agent", 1, T + 10, T + 50, "web_search(query='x')", legacy_first)
+    call("ideation_agent", T + 61, "```python\nfinal_answer('idea')\n```")
+    step("ideation_agent", 2, T + 60, T + 70, "final_answer('idea')", legacy_first, final=True)
+    step("manager_agent", 1, T, T + 80, m1, legacy_first)
+    call("manager_agent", T + 81, "```python\nexperimentation_agent(task='run it')\n```")
+    step("manager_agent", 2, T + 80, T + 90, "experimentation_agent(task='run it')", legacy_first, error="ExecutionTimeoutError: 30 s")
+    # session 2 (resumed): manager step 1 is still in progress, experimentation_agent finished one step
+    S = T + 1000
+    call("manager_agent", S + 1, "Thought: resume\n```python\nres = experimentation_agent(task=\"\"\"Run stage 1\"\"\")\n```")
+    call("experimentation_agent", S + 11, "```python\nRunExperimentTool(idea_file='working_idea.json')\n```")
+    step("experimentation_agent", 1, S + 10, S + 500, "RunExperimentTool(idea_file='working_idea.json')", False, pid=777)
+    (ws / "memory_backup" / "full_conversation_backup.jsonl").write_text("\n".join(json.dumps(e) for e in steps) + "\n", encoding="utf-8")
+    (ws / "agent_llm_calls.jsonl").write_text("\n".join(json.dumps(c) for c in calls) + "\n", encoding="utf-8")
+    return T, S
+
+
+def test_steps_attribute_agents_sessions_and_parents(tmp_path):
+    from ui import inspect_run
+    T, S = _write_timeline(tmp_path)
+    steps = inspect_run.steps(tmp_path)
+    assert [(s["session"], s["agent"], s["step"]) for s in steps] == [
+        (1, "manager_agent", 1), (1, "ideation_agent", 1), (1, "ideation_agent", 2), (1, "manager_agent", 2), (2, "experimentation_agent", 1)]
+    m1 = steps[0]
+    assert m1["delegations"] == [{"agent": "ideation_agent", "task": "Find an idea about dropout"}]
+    assert steps[1]["parent"] == m1["key"] and steps[2]["parent"] == m1["key"]
+    assert steps[1]["tools"] == ["web_search"] and steps[2]["is_final_answer"]
+    assert steps[3]["error"].startswith("ExecutionTimeoutError")
+    assert steps[4]["parent"] is None and steps[4]["pid"] == 777
+
+
+def test_activity_reconstructs_the_step_in_progress(tmp_path):
+    from ui import inspect_run
+    T, S = _write_timeline(tmp_path)
+    act = inspect_run.activity(tmp_path, running=True)
+    cur = act["current"]
+    assert cur["agent"] == "manager_agent" and cur["session"] == 2 and cur["step"] == 1
+    assert cur["delegations"] == [{"agent": "experimentation_agent", "task": "Run stage 1"}]
+    assert cur["worker_steps_done"] == 1 and cur["worker_errors"] == 0
+    assert act["active_agent"] == "experimentation_agent"
+    assert [a["agent"] for a in act["agents"]][0] == "manager_agent"
+    by = {a["agent"]: a for a in act["agents"]}
+    assert by["ideation_agent"]["steps"] == 2 and by["manager_agent"]["errors"] == 1
+    assert act["sessions"] == [1, 2]
+
+
+def test_delegation_parser_handles_quote_styles_and_nested_parens():
+    from ui.inspect_run import delegations_in, tools_in
+    code = "x = f(1)\nout = writeup_agent(task='''Write (the) paper''', extra=g(2))\nreviewer_agent(task=\"Review\")\nprint(out)"
+    assert delegations_in(code) == [{"agent": "writeup_agent", "task": "Write (the) paper"}, {"agent": "reviewer_agent", "task": "Review"}]
+    assert tools_in(code, {"writeup_agent", "reviewer_agent"}) == ["f", "g"]
+
+
+def test_step_backup_entries_carry_agent_and_pid(tmp_path):
+    """Every agent appends to the same backup file, so each entry must say which agent took the step."""
+    import os
+    from types import SimpleNamespace
+    from freephdlabor.agents.context_compaction import AutomaticContextCompactor
+    agent = SimpleNamespace(agent_name="writeup_agent", workspace_dir=str(tmp_path), model=None)
+    comp = AutomaticContextCompactor(agent, max_tokens=1000)
+    step = SimpleNamespace(step_number=3, timing=SimpleNamespace(start_time=1.0, end_time=2.0), tool_calls=None, observations="o",
+                           model_output="m", action_output=None, error=None, is_final_answer=False, code_action="print(1)", observations_images=None)
+    comp.backup_action_step(step, 3)
+    line = json.loads((tmp_path / "memory_backup" / "full_conversation_backup.jsonl").read_text().strip())
+    assert line["agent"] == "writeup_agent" and line["pid"] == os.getpid() and line["step_number"] == 3

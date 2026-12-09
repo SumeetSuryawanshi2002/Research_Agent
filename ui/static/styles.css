@@ -174,3 +174,29 @@ textarea.input { min-height: 120px; resize: vertical; font-family: var(--sans); 
 .deliv-row { display: grid; grid-template-columns: 150px 1fr max-content; gap: 10px; align-items: center; font-size: 13px; }
 .deliv-label { color: var(--muted); }
 .deliv-value a { word-break: break-all; }
+
+/* Steps timeline */
+.agent-tag { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12px; color: var(--c); white-space: nowrap; }
+.agent-tag::before { content: ""; width: 8px; height: 8px; border-radius: 2px; background: var(--c); }
+.agent-tag.big { font-size: 13.5px; }
+.now-box { margin-bottom: 12px; border-left: 3px solid var(--accent); }
+.now-line { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; padding: 4px 0; }
+.now-k { color: var(--muted); font-size: 11.5px; text-transform: uppercase; letter-spacing: .4px; min-width: 120px; }
+.deleg { display: inline-flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.deleg .task { color: var(--text); }
+.deleg-full { display: grid; grid-template-columns: max-content 1fr; gap: 10px; align-items: baseline; margin-bottom: 6px; }
+.agents-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; margin-bottom: 12px; }
+.agent-card { border: 1px solid var(--border); border-left: 3px solid var(--c); border-radius: 8px; padding: 8px 10px; background: var(--panel); display: grid; gap: 3px; }
+.agent-card.active { box-shadow: 0 0 0 2px rgba(59,130,246,.25); }
+.session { margin-bottom: 14px; }
+.session-head { display: flex; gap: 10px; align-items: center; padding: 8px 12px; cursor: pointer; color: var(--text-2); border-bottom: 1px solid var(--border); margin-bottom: 8px; }
+.step-head .sum { display: inline-flex; gap: 8px; align-items: baseline; flex-wrap: wrap; min-width: 0; overflow: hidden; }
+.step-head .num { min-width: 32px; }
+.step-head .dur { min-width: 56px; text-align: right; }
+.step.nested { margin-left: 28px; border-left: 3px solid var(--border-2); }
+.step.has-error { border-color: rgba(239,68,68,.45); }
+.step.placeholder { border-style: dashed; opacity: .85; }
+.err-text { color: #fca5a5; }
+.ok-text { color: #86efac; }
+.tools code { font-family: var(--mono); font-size: 11.5px; background: var(--panel-2); border: 1px solid var(--border-2); border-radius: 5px; padding: 0 5px; margin-right: 4px; }
+.nowrap { white-space: nowrap; }

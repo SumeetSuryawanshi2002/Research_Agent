@@ -440,6 +440,13 @@ Findings worth keeping
   `final_answer` in ONE code block, so its answer was written before any result existed. Ideation now has operating
   rules like the manager's: one tool per block, never `final_answer` next to a tool call, the idea is the tool's JSON,
   save it to `working_idea.json` before answering, and turn a plain question into one RunExperimentTool experiment.
+- Steps tab showed "12 steps · 1 agent", every step as manager_agent, step numbers restarting (2026-12-09): all seven
+  agents share `workspace/memory_backup/full_conversation_backup.jsonl` and the entries carried no agent name, so the
+  reader attributed everything to the manager; a resume restarts numbering. Backup entries now carry `agent` and `pid`;
+  for older files the reader infers the agent from the model-call log (first call inside the step's time span). New
+  `/api/runs/{id}/activity`: steps with session/parent/delegations/tools, per-agent totals, and the step in progress
+  reconstructed from the manager's latest model call (steps are only written when they finish). Steps tab rebuilt as a
+  timeline: live header, agent cards, sessions, worker steps nested under the delegating manager step.
 - Panel: run page gained a **Deliverables** box (PDF download, LaTeX, idea, experiment results, reviews) that ignores
   downloaded literature; the Files tab accepts `?open=<path>`.
 

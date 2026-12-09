@@ -241,6 +241,14 @@ def run_steps(run_id: str, limit: int = Query(500, le=5000)) -> List[Dict[str, A
     return inspect_run.steps(_workspace_or_404(run_id), limit)
 
 
+@app.get("/api/runs/{run_id}/activity")
+def run_activity(run_id: str) -> Dict[str, Any]:
+    """Timeline data for the Steps tab: every step with agent/session/parent, plus what is happening right now."""
+    job = jobs.get_job(run_id)
+    running = bool(job and job.get("status") == "running")
+    return inspect_run.activity(_workspace_or_404(run_id), running)
+
+
 @app.get("/api/runs/{run_id}/llm")
 def run_llm(run_id: str, last: int = Query(60, le=1000)) -> Dict[str, Any]:
     return inspect_run.llm_calls(_workspace_or_404(run_id), last)
