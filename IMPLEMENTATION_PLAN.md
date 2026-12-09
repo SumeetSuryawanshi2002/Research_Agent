@@ -447,7 +447,19 @@ Findings worth keeping
   `/api/runs/{id}/activity`: steps with session/parent/delegations/tools, per-agent totals, and the step in progress
   reconstructed from the manager's latest model call (steps are only written when they finish). Steps tab rebuilt as a
   timeline: live header, agent cards, sessions, worker steps nested under the delegating manager step.
-- Panel: run page gained a **Deliverables** box (PDF download, LaTeX, idea, experiment results, reviews) that ignores
+- Fifth run (2026-12-09, topic still "what causes pneumonia"): five defects, all fixed with tests in
+  `tests/test_fifth_run_fixes.py`. (1) `create_file_with_content` did not create parent folders, so
+  `paper_workspace/x` failed with FileNotFoundError and the manager re-ran the same block four times (the "loop").
+  (2) The AI-Scientist runner died on `import black` (now in the `experiments` extra). (3) The experimentation agent
+  passed `str(dict)` to IdeaStandardizationTool, which returned a `conversion_failed` placeholder that RunExperimentTool
+  launched anyway; the tool now accepts Python literals and the runner refuses the placeholder. (4) LiteLLM's 600 s read
+  timeout aborted resource_preparation_agent twice: qwen3:32b runs at ~5 tok/s on the node and its thinking phase alone
+  exceeded it. Model factory now sets `timeout` (default 1800 s) and maps a profile key `think: false` to Ollama's
+  no-think mode; v100-ollama uses both. (5) SearXNG answered 403 (JSON format disabled in the recreated settings file);
+  the error now says how to fix it. Prompts: manager rules 7-8 (never re-run a failed block, three failures -> honest
+  final answer, never replace a specialist's output with own files); shared WORKER_OPERATING_RULES prepended to all
+  five workers (one dependent tool call per block, no final_answer next to a tool, errors are not data, JSON strings).
+ (PDF download, LaTeX, idea, experiment results, reviews) that ignores
   downloaded literature; the Files tab accepts `?open=<path>`.
 
 Hardware confirmed 2026-12-04 from the server's `nvidia-smi`: 8× Tesla V100-SXM2-32GB on the compute node; cards 2–3

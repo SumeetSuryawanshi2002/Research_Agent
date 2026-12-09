@@ -5,7 +5,9 @@ Instructions for ResourcePreparationAgent - comprehensive resource organization 
 from .system_prompt_template import build_system_prompt
 from .workspace_management import WORKSPACE_GUIDANCE
 
-RESOURCE_PREPARATION_INSTRUCTIONS = """Your agent_name is "resource_preparation_agent".
+from .worker_rules import WORKER_OPERATING_RULES
+
+RESOURCE_PREPARATION_INSTRUCTIONS = WORKER_OPERATING_RULES + """Your agent_name is "resource_preparation_agent".
 
 You are a ResourcePreparationAgent that comprehensively organizes experimental artifacts for WriteupAgent.
 

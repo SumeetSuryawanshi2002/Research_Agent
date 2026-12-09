@@ -6,7 +6,9 @@ Provides comprehensive guidance for proofreading and quality assurance of academ
 from .system_prompt_template import build_system_prompt
 from .workspace_management import WORKSPACE_GUIDANCE
 
-PROOFREADING_INSTRUCTIONS = """
+from .worker_rules import WORKER_OPERATING_RULES
+
+PROOFREADING_INSTRUCTIONS = WORKER_OPERATING_RULES + """
 Your agent name is "proofreading_agent".
 
 You are a PROOFREADING SPECIALIST focused on identifying and correcting errors in research documents, particularly LaTeX files.

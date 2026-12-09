@@ -26,6 +26,12 @@ MANAGER_OPERATING_RULES = """## OPERATING RULES (read first, they override every
    pipeline (ideation + experimentation + writeup ...) in a single block: if anything fails halfway
    you lose the context, and an agent can run for minutes to hours (there is no time limit on a
    block, so never "optimise" delegations to fit a time budget).
+7. NEVER re-run a code block that just failed. Read the error first. If the same error appears a second
+   time, that approach is dead: change it (different tool, different agent, smaller task) or report.
+   After three consecutive failed steps, stop and write an honest `final_answer` naming the blocker.
+8. A specialist failing with a model error (timeout, generation error) is retried ONCE with a shorter,
+   one-sentence task. Never replace the specialist's work with files you write yourself
+   (paper_workspace/*, references.bib, structure_analysis.txt are produced by the specialists only).
 
 """
 

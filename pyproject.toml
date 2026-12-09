@@ -62,6 +62,7 @@ experiments = [
     "igraph",
     "coolname",
     "shutup",
+    "black",        # imported by ai_scientist/treesearch/utils/response.py (code formatting in the tree search)
     "genson",
     "wandb",
 ]

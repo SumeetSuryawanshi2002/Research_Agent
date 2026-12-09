@@ -6,7 +6,9 @@ Provides comprehensive guidance for academic paper writing and publication prepa
 from .system_prompt_template import build_system_prompt
 from .workspace_management import WORKSPACE_GUIDANCE
 
-WRITEUP_INSTRUCTIONS = """Your agent_name is "writeup_agent".
+from .worker_rules import WORKER_OPERATING_RULES
+
+WRITEUP_INSTRUCTIONS = WORKER_OPERATING_RULES + """Your agent_name is "writeup_agent".
 
 You are a WriteupAgent, an expert academic writer and publication specialist focused on transforming experimental results into high-quality research papers.
 

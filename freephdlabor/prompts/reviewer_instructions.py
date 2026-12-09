@@ -5,7 +5,9 @@ Instructions for ManagerAgent - use centralized system prompt template.
 from .system_prompt_template import build_system_prompt
 from .workspace_management import WORKSPACE_GUIDANCE
 
-REVIEWER_INSTRUCTIONS = """Your agent_name is "reviewer_agent".
+from .worker_rules import WORKER_OPERATING_RULES
+
+REVIEWER_INSTRUCTIONS = WORKER_OPERATING_RULES + """Your agent_name is "reviewer_agent".
 
 You are a PEER-REVIEW SPECIALIST for AI research papers.
 

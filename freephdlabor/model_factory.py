@@ -212,6 +212,9 @@ def parse_role_specs(cfg: Dict[str, Any], endpoints: Dict[str, Endpoint]) -> Dic
     return specs
 
 
+DEFAULT_REQUEST_TIMEOUT = 1800  # seconds per model call; override per role with `timeout:` in the profile
+
+
 def make_litellm_model(spec: RoleSpec) -> LiteLLMModel:
     """Build a smolagents ``LiteLLMModel`` for one role."""
     kwargs: Dict[str, Any] = {
@@ -225,7 +228,16 @@ def make_litellm_model(spec: RoleSpec) -> LiteLLMModel:
     if spec.endpoint.provider == "ollama":
         # Ollama defaults to a 4k context unless told otherwise; agents need far more.
         kwargs["num_ctx"] = spec.context_length
-    kwargs.update(spec.extra)
+    extra = dict(spec.extra)
+    # Local models on a V100 produce ~5 tokens/s; a thinking model can spend 10+ minutes on one reply, and
+    # LiteLLM's 600 s default read timeout then aborts the step (seen as litellm.Timeout on the node).
+    kwargs["timeout"] = int(extra.pop("timeout", DEFAULT_REQUEST_TIMEOUT))
+    if "think" in extra:
+        # Profile key `think: false` switches off the reasoning phase of hybrid models (qwen3, gpt-oss...).
+        # LiteLLM maps reasoning_effort to Ollama's `think` field: "none" -> false, low/medium/high -> true.
+        think = extra.pop("think")
+        kwargs["reasoning_effort"] = "none" if think in (False, "false", "none", "off", 0) else (think if think in ("low", "medium", "high") else "medium")
+    kwargs.update(extra)
 
     model = LiteLLMModel(**kwargs)
     # Metadata consumed by context_compaction.detect_runtime_context_limit

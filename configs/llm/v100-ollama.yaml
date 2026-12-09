@@ -20,6 +20,8 @@ roles:
     max_tokens: 6144
     temperature: 0.6
     family: qwen
+    timeout: 1800     # s per model call; qwen3:32b runs at ~5 tok/s here, LiteLLM's 600 s default aborted steps
+    think: false      # qwen3 hybrid reasoning off: the thinking phase alone exceeded 600 s and buys little for tool-calling
   manager: {}                 # inherits qwen3:32b (qwen3:30b-a3b is faster but adds a 25 GB resident model)
   experimentation:
     model: qwen3-coder:30b

@@ -5,7 +5,9 @@ Instructions for ExperimentationAgent - now uses centralized system prompt templ
 from .system_prompt_template import build_system_prompt
 from .workspace_management import WORKSPACE_GUIDANCE
 
-EXPERIMENTATION_INSTRUCTIONS = """Your agent_name is "experimentation_agent".
+from .worker_rules import WORKER_OPERATING_RULES
+
+EXPERIMENTATION_INSTRUCTIONS = WORKER_OPERATING_RULES + """Your agent_name is "experimentation_agent".
 
 You are an EXPERIMENT EXECUTION SPECIALIST focused on running experiments and analyzing results.
 

@@ -280,6 +280,13 @@ class SearXNGAPI(SearchAPI):
 
             return SearchResult(data=results)
 
+        except requests.HTTPError as e:
+            status = getattr(e.response, "status_code", None)
+            hint = ""
+            if status == 403:
+                hint = (" (HTTP 403 from SearXNG almost always means the JSON API is disabled: add '- json' under "
+                        "'search:' -> 'formats:' in the SearXNG settings file and restart it)")
+            return SearchResult(error=f"SearXNG API request failed: {str(e)}{hint}")
         except requests.RequestException as e:
             return SearchResult(error=f"SearXNG API request failed: {str(e)}")
         except Exception as e:

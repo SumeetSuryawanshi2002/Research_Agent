@@ -130,7 +130,11 @@ class SeeFile(Tool):
         else:
             # Relative path - join with workspace
             abs_path = os.path.abspath(os.path.join(abs_working_dir, path))
-            
+            if abs_path != abs_working_dir and not abs_path.startswith(abs_working_dir + os.sep):
+                raise PermissionError(
+                    f"Access denied: The relative path '{path}' leaves the workspace (it resolves to '{abs_path}'). "
+                    f"Use a path inside the workspace, e.g. 'subdirectory/filename.txt'."
+                )
             # Return path (existence checks handled by individual tools as needed)
             return abs_path
 
@@ -194,7 +198,11 @@ class ModifyFile(Tool):
         else:
             # Relative path - join with workspace
             abs_path = os.path.abspath(os.path.join(abs_working_dir, path))
-            
+            if abs_path != abs_working_dir and not abs_path.startswith(abs_working_dir + os.sep):
+                raise PermissionError(
+                    f"Access denied: The relative path '{path}' leaves the workspace (it resolves to '{abs_path}'). "
+                    f"Use a path inside the workspace, e.g. 'subdirectory/filename.txt'."
+                )
             # Return path (existence checks handled by individual tools as needed)
             return abs_path
 
@@ -220,7 +228,10 @@ class CreateFileWithContent(Tool):
             filepath = self._safe_path(filename)
         except PermissionError as e:
             return str(e)
-        with open(filepath, "w") as file:
+        # Agents write "paper_workspace/x.md" before anything made the folder; without this every such call
+        # fails with FileNotFoundError and the agent retries the same block for hours.
+        os.makedirs(os.path.dirname(filepath) or ".", exist_ok=True)
+        with open(filepath, "w", encoding="utf-8") as file:
             file.write(content)
         return "File created successfully."
 
@@ -249,7 +260,11 @@ class CreateFileWithContent(Tool):
         else:
             # Relative path - join with workspace
             abs_path = os.path.abspath(os.path.join(abs_working_dir, path))
-            
+            if abs_path != abs_working_dir and not abs_path.startswith(abs_working_dir + os.sep):
+                raise PermissionError(
+                    f"Access denied: The relative path '{path}' leaves the workspace (it resolves to '{abs_path}'). "
+                    f"Use a path inside the workspace, e.g. 'subdirectory/filename.txt'."
+                )
             # Return path (existence checks handled by individual tools as needed)
             return abs_path
 
@@ -350,7 +365,11 @@ class SearchKeyword(Tool):
         else:
             # Relative path - join with workspace
             abs_path = os.path.abspath(os.path.join(abs_working_dir, path))
-            
+            if abs_path != abs_working_dir and not abs_path.startswith(abs_working_dir + os.sep):
+                raise PermissionError(
+                    f"Access denied: The relative path '{path}' leaves the workspace (it resolves to '{abs_path}'). "
+                    f"Use a path inside the workspace, e.g. 'subdirectory/filename.txt'."
+                )
             # Return path (existence checks handled by individual tools as needed)
             return abs_path
 
@@ -421,7 +440,11 @@ class DeleteFileOrFolder(Tool):
         else:
             # Relative path - join with workspace
             abs_path = os.path.abspath(os.path.join(abs_working_dir, path))
-            
+            if abs_path != abs_working_dir and not abs_path.startswith(abs_working_dir + os.sep):
+                raise PermissionError(
+                    f"Access denied: The relative path '{path}' leaves the workspace (it resolves to '{abs_path}'). "
+                    f"Use a path inside the workspace, e.g. 'subdirectory/filename.txt'."
+                )
             # Return path (existence checks handled by individual tools as needed)
             return abs_path
 

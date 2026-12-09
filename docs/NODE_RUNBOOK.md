@@ -79,7 +79,9 @@ SEARXNG_SETTINGS_PATH=~/searxng-settings.yml SEARXNG_DEBUG=1 python -m searx.web
 Wait for the "Running on http://127.0.0.1:8888" line, then Ctrl+A, D.
 
 `SEARXNG_DEBUG=1` is required: without it the built-in server exits immediately. If the settings file was moved
-along with the SearXNG checkout, point `SEARXNG_SETTINGS_PATH` at its new location.
+along with the SearXNG checkout, point `SEARXNG_SETTINGS_PATH` at its new location. The settings file must list
+`json` under `search:` → `formats:` (next to `html`); otherwise every agent query gets **HTTP 403** and the run has
+no web search.
 
 Check:
 
@@ -91,6 +93,13 @@ curl -s "http://127.0.0.1:8888/search?q=test&format=json" | head -c 300
 
 ```bash
 cd /data/cdac_mumbai/Sumeet/Research_Agent && git pull
+```
+
+After a pull that changed `pyproject.toml`, reinstall the extras inside the venv (adds any new dependency, such as
+`black` for the experiment runner):
+
+```bash
+source venv/bin/activate && pip install -e ".[tracing,experiments,search,ui]"
 ```
 
 ```bash

@@ -75,7 +75,15 @@ class IdeaStandardizationTool(Tool):
             if isinstance(idea_json, str):
                 # Clean input string to handle line-number prefixes from see_file output
                 cleaned_json = self._clean_json_string(idea_json)
-                idea_data = json.loads(cleaned_json)
+                try:
+                    idea_data = json.loads(cleaned_json)
+                except json.JSONDecodeError:
+                    # Agents build the idea as a Python dict and pass str(dict): single quotes, True/None.
+                    import ast
+                    try:
+                        idea_data = ast.literal_eval(cleaned_json)
+                    except (ValueError, SyntaxError):
+                        raise ValueError("idea_json is neither JSON nor a Python dict literal; pass json.dumps(idea)")
             else:
                 idea_data = idea_json
             

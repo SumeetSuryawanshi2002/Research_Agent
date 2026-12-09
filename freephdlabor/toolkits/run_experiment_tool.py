@@ -192,6 +192,15 @@ class RunExperimentTool(Tool):
                 # The ExperimentationAgent MUST use IdeaStandardizationTool before calling this tool
                 required_fields = ["Name", "Title", "Short Hypothesis", "Abstract", "Experiments"]
                 missing_fields = [field for field in required_fields if field not in idea_data]
+
+                if idea_data.get("Name") == "conversion_failed":
+                    return json.dumps({
+                        "status": "failure",
+                        "summary": "IdeaStandardizationTool failed to convert the idea; nothing was run.",
+                        "error": idea_data.get("Abstract", ""),
+                        "recommendation": "Fix the idea input (pass a JSON string, e.g. json.dumps(idea), or the content of "
+                                          "working_idea.json), call IdeaStandardizationTool again, and only then RunExperimentTool.",
+                    })
                 
                 if missing_fields:
                     error_msg = (
