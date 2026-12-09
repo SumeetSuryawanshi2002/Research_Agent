@@ -1,5 +1,7 @@
 # Control panel (web UI)
 
+Light, single-accent theme; every page and tab opens with a one-line explanation of what it shows, and status values are spelled out (Running, Finished, Failed, Stopped, Ended, CLI run).
+
 A local web app to start, watch and steer research runs, and to assign models to agent roles,
 without touching YAML by hand. Backend: FastAPI (`ui/server.py`); frontend: plain HTML/JS
 (`ui/static/`), no build step, no external CDN.
@@ -18,16 +20,16 @@ then open http://127.0.0.1:8765 on your laptop.
 | Page | What it shows / does |
 |---|---|
 | **Overview** | Active runs, active profile and endpoint reachability, GPU memory, host CPU/RAM/disk, Docker status, recent runs. |
-| **Runs** | Every workspace under `results/`. Runs started from the panel carry status, profile, task and elapsed time; CLI runs appear as *external* (read-only, resumable). |
-| **Run → Deliverables** | Box at the top of every run page: the compiled paper (**⬇ Download PDF**), its LaTeX source, `working_idea.json`, `experiment_results.json` files and figure count, reviewer/proofreading reports. Each link opens the file in the Files tab. Downloaded literature is ignored. While a stage has not run yet the row says *not produced yet*. |
-| **Run → Console** | Live console of the launcher (server-sent events), colourised; raw log download. |
-| **Run → Steps** | Timeline of the run. **What is happening now** (while running): the manager step in progress, who it delegated to and with what task, how many worker steps that delegation has finished, which agent made the last model call and how long ago (a long gap means a tool such as the experiment runner or LaTeX is busy). Then one card per agent (steps, errors, busy time, last call) and the step list grouped by **launcher session** (session 2 = first resume): manager steps at the top level, each worker step nested under the manager step that delegated it, with a one-line summary (→ delegation and task, tool names, ✓ final answer, ✗ error). Click a step for model output, tool calls and observations. Steps are written when they finish, so the first finished manager step appears only after its delegation returns; the header covers the meantime. |
-| **Run → LLM calls** | Call count, prompt/completion tokens and model time, per agent; the last 60 calls with input/output excerpts. |
-| **Run → Messages** | Inter-agent message files the manager writes when it delegates. |
+| **Research runs** | Every workspace under `results/`. Runs started from the panel carry status, profile, task and elapsed time; CLI runs appear as *external* (read-only, resumable). |
+| **Run → Pipeline and Outputs** | Top of every run page: a six-stage strip (Ideation → Experiments → Resources → Write-up → Review → Proofreading) coloured done / working now / not started, derived from the agents' activity and the output files; then the Outputs box: the compiled paper (**⬇ Download PDF**), its LaTeX source, `working_idea.json`, `experiment_results.json` files and figure count, reviewer/proofreading reports. Each link opens the file in the Files tab. Downloaded literature is ignored. While a stage has not run yet the row says *not produced yet*. |
+| **Run → Live log** | Live console of the launcher (server-sent events), colourised; raw log download. |
+| **Run → Agent timeline** | Timeline of the run. **What is happening now** (while running): the manager step in progress, who it delegated to and with what task, how many worker steps that delegation has finished, which agent made the last model call and how long ago (a long gap means a tool such as the experiment runner or LaTeX is busy). Then one card per agent (steps, errors, busy time, last call) and the step list grouped by **launcher session** (session 2 = first resume): manager steps at the top level, each worker step nested under the manager step that delegated it, with a one-line summary (→ delegation and task, tool names, ✓ final answer, ✗ error). Click a step for model output, tool calls and observations. Steps are written when they finish, so the first finished manager step appears only after its delegation returns; the header covers the meantime. |
+| **Run → Model calls** | Call count, input/output tokens and model time, per agent; the last 60 calls with input/output excerpts. |
+| **Run → Agent messages** | Inter-agent message files the manager writes when it delegates. |
 | **Run → Files** | Workspace browser with inline viewer for text, images and the compiled PDF; `#/run/<id>/files?open=<path>` opens a file directly. Any file can be downloaded through `/api/runs/<id>/file?path=<path>&raw=true`. |
-| **Run → Control** | Human-in-the-loop instruction (modify current task / give a new task), Stop, Resume, Delete. |
-| **Roles & Models** | Profile picker, per-role endpoint/model/context/max-tokens/temperature/family table with model lists fetched from the endpoint, vision and experiment-subprocess models, endpoint editor, executor (local/docker) and open-only policy, validate, save, save-as, activate, smoke test. |
-| **System** | Per-GPU memory/utilisation/temperature/power (nvidia-smi), host stats, Docker, LaTeX, background jobs. |
+| **Run → Intervene** | Human-in-the-loop instruction (modify current task / give a new task), Stop, Resume, Delete. |
+| **Models & profiles** | Profile picker, per-role endpoint/model/context/max-tokens/temperature/family table with model lists fetched from the endpoint, vision and experiment-subprocess models, endpoint editor, executor (local/docker) and open-only policy, validate, save, save-as, activate, smoke test. |
+| **System health** | Per-GPU memory/utilisation/temperature/power (nvidia-smi), host stats, Docker, LaTeX, background jobs. |
 
 ## How control works
 

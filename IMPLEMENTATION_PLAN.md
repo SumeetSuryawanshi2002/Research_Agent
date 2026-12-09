@@ -447,6 +447,12 @@ Findings worth keeping
   `/api/runs/{id}/activity`: steps with session/parent/delegations/tools, per-agent totals, and the step in progress
   reconstructed from the manager's latest model call (steps are only written when they finish). Steps tab rebuilt as a
   timeline: live header, agent cards, sessions, worker steps nested under the delegating manager step.
+- Panel redesign (2026-12-09, user request: no dark theme, professional, self-explanatory): light neutral theme with one
+  accent; pages renamed (Research runs, Models & profiles, System health) and tabs renamed (Live log, Agent timeline,
+  Model calls, Agent messages, Files, Intervene), each with a one-line explanation; status pills spelled out (CLI run,
+  Ended...); run page gained a six-stage pipeline strip (done / working now / not started from activity + outputs) and
+  the Outputs box marks ✓ ready / ○ not yet with the stage that produces each file; New-run dialog explains what a good
+  task looks like and hides rarely used options under "Advanced"; Overview has a "How a research run works" card.
 - Fifth run (2026-12-09, topic still "what causes pneumonia"): five defects, all fixed with tests in
   `tests/test_fifth_run_fixes.py`. (1) `create_file_with_content` did not create parent folders, so
   `paper_workspace/x` failed with FileNotFoundError and the manager re-ran the same block four times (the "loop").

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Research Agent · Control Panel</title>
 <link rel="stylesheet" href="/static/styles.css">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%232563eb'/%3E%3Ccircle cx='16' cy='16' r='5' fill='white'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%232458d6'/%3E%3Ccircle cx='16' cy='16' r='5' fill='white'/%3E%3C/svg%3E">
 </head>
 <body>
 <div class="app">
@@ -14,19 +14,19 @@
       <div class="brand-mark"></div>
       <div>
         <div class="brand-name">Research Agent</div>
-        <div class="brand-sub">open-weight · local</div>
+        <div class="brand-sub">Control panel</div>
       </div>
     </div>
     <nav class="nav">
       <a href="#/overview" data-route="overview"><span class="ico">◎</span>Overview</a>
-      <a href="#/runs" data-route="runs"><span class="ico">▶</span>Runs</a>
-      <a href="#/roles" data-route="roles"><span class="ico">⚙</span>Roles &amp; Models</a>
-      <a href="#/system" data-route="system"><span class="ico">▦</span>System</a>
+      <a href="#/runs" data-route="runs"><span class="ico">▶</span>Research runs</a>
+      <a href="#/roles" data-route="roles"><span class="ico">⚙</span>Models &amp; profiles</a>
+      <a href="#/system" data-route="system"><span class="ico">▦</span>System health</a>
     </nav>
     <div class="sidebar-foot">
-      <div class="kv"><span>Profile</span><b id="side-profile">–</b></div>
-      <div class="kv"><span>Running</span><b id="side-running">–</b></div>
-      <div class="kv"><span>Endpoints</span><b id="side-endpoints">–</b></div>
+      <div class="kv"><span>Active profile</span><b id="side-profile">–</b></div>
+      <div class="kv"><span>Runs in progress</span><b id="side-running">–</b></div>
+      <div class="kv"><span>Model servers</span><b id="side-endpoints">–</b></div>
       <a class="muted small" href="/api/docs" target="_blank">API docs ↗</a>
     </div>
   </aside>
@@ -36,7 +36,7 @@
       <div class="crumbs" id="crumbs">Overview</div>
       <div class="topbar-actions">
         <span class="pill" id="conn-pill">connecting…</span>
-        <button class="btn primary" id="btn-new-run">＋ New run</button>
+        <button class="btn primary" id="btn-new-run">＋ New research run</button>
       </div>
     </header>
     <section class="content" id="view"></section>

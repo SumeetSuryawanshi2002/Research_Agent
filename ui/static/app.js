@@ -25,7 +25,8 @@
   const fmtTime = (t) => (t ? new Date(t * 1000).toLocaleString(undefined, { hour12: false }) : '–');
   const fmtBytes = (b) => (b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(1)} KB` : `${(b / 1048576).toFixed(1)} MB`);
   const fmtNum = (n) => (n == null ? '–' : Number(n).toLocaleString());
-  const pill = (status, text) => el('span', { class: `pill ${status}` }, text ?? status);
+  const STATUS_LABELS = { running: 'Running', finished: 'Finished', failed: 'Failed', stopped: 'Stopped', ended: 'Ended', external: 'CLI run', ok: 'OK', err: 'Error', warn: 'Warning', smoke: 'Smoke test' };
+  const pill = (status, text) => el('span', { class: `pill ${status}` }, text ?? (STATUS_LABELS[status] || status));
 
   async function api(path, opts = {}) {
     const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts, body: opts.body ? JSON.stringify(opts.body) : undefined });
@@ -80,9 +81,9 @@
       $('#side-running').textContent = h.running_jobs.length;
       const ok = h.endpoints.filter((e) => e.ok).length;
       $('#side-endpoints').textContent = `${ok}/${h.endpoints.length} up`;
-      const cp = $('#conn-pill'); cp.className = 'pill ok'; cp.textContent = 'connected';
+      const cp = $('#conn-pill'); cp.className = 'pill ok'; cp.textContent = 'panel connected';
     } catch (e) {
-      const cp = $('#conn-pill'); cp.className = 'pill err'; cp.textContent = 'backend unreachable';
+      const cp = $('#conn-pill'); cp.className = 'pill err'; cp.textContent = 'panel server unreachable';
     }
   }
 
@@ -98,16 +99,19 @@
       view.innerHTML = '';
       view.append(
         el('div', { class: 'grid cols-4' },
-          stat('Active runs', running.length, `${runs.length} total workspaces`),
-          stat('Profile', h.profile || '–', h.endpoints.map((e) => `${e.name}: ${e.ok ? 'up' : 'down'}`).join(' · ') || 'no endpoints'),
-          stat('GPUs', h.gpus.available ? `${gpus.length}` : 'none', h.gpus.available ? `${usedGb.toFixed(1)} / ${totGb.toFixed(0)} GB used` : h.gpus.error),
-          stat('Host', `${h.host.cpu_percent}% CPU`, `${h.host.mem_used_gb}/${h.host.mem_total_gb} GB RAM · ${h.host.disk_free_gb} GB free · ${h.docker.available ? 'docker up' : 'docker down'}`),
+          stat('Runs in progress', running.length, `${runs.length} run${runs.length === 1 ? '' : 's'} in total`),
+          stat('Active profile', h.profile || '–', h.endpoints.length ? h.endpoints.map((e) => `${e.name}: ${e.ok ? 'reachable' : 'down'}`).join(' · ') : 'no model servers configured'),
+          stat('GPU memory', h.gpus.available ? `${usedGb.toFixed(1)} / ${totGb.toFixed(0)} GB` : 'no GPU', h.gpus.available ? `${gpus.length} card${gpus.length === 1 ? '' : 's'} visible` : h.gpus.error),
+          stat('Host', `${h.host.cpu_percent}% CPU`, `${h.host.mem_used_gb} of ${h.host.mem_total_gb} GB RAM · ${h.host.disk_free_gb} GB disk free`),
         ),
-        el('div', { class: 'grid cols-2', style: 'margin-top:14px' },
-          card('Running now', running.length ? runsTable(running) : el('div', { class: 'empty' }, 'Nothing is running. Start a run with “New run”.'), true),
-          card('Endpoints', endpointsTable(h.endpoints), true),
-        ),
+        el('div', { style: 'margin-top:14px' }, card('Runs in progress', running.length ? runsTable(running) : el('div', { class: 'empty' }, 'Nothing is running. ', el('a', { href: '#', onclick: (e) => { e.preventDefault(); newRunDialog(); } }, 'Start a research run'), '.'), true)),
         el('div', { style: 'margin-top:14px' }, card('Recent runs', runsTable(runs.slice(0, 8)), true)),
+        el('div', { style: 'margin-top:14px' }, card('Model servers', endpointsTable(h.endpoints), true)),
+        el('div', { style: 'margin-top:14px' }, card('How a research run works', el('div', { class: 'getting-started' },
+          el('div', { class: 'gs' }, el('b', {}, el('span', { class: 'n' }, '1'), 'Describe an experiment'), el('span', { class: 'muted' }, 'Click “New research run” and state a model, a dataset and what to compare, e.g. “Does label smoothing improve a small CNN on CIFAR-10?”. Plain questions have nothing to train and stall.')),
+          el('div', { class: 'gs' }, el('b', {}, el('span', { class: 'n' }, '2'), 'Agents work in stages'), el('span', { class: 'muted' }, 'A manager delegates to specialists: ideation → experiments → resources → write-up → review → proofreading. The run page shows which stage is active and what each agent is doing.')),
+          el('div', { class: 'gs' }, el('b', {}, el('span', { class: 'n' }, '3'), 'Collect the outputs'), el('span', { class: 'muted' }, 'The research idea, experiment results with figures, a LaTeX paper compiled to PDF and a reviewer report appear in the Outputs box of the run page as each stage completes.')),
+        ))),
       );
     };
     every(5000, () => render().catch(() => {}));
@@ -117,20 +121,20 @@
     el('div', { class: 'card-head' }, el('h3', {}, title), actions || ''), el('div', { class: 'card-body' }, body));
 
   function endpointsTable(eps) {
-    if (!eps.length) return el('div', { class: 'empty' }, 'The active profile defines no endpoints.');
+    if (!eps.length) return el('div', { class: 'empty' }, 'The active profile defines no model servers.');
     return el('table', { class: 'tbl' },
-      el('thead', {}, el('tr', {}, el('th', {}, 'Endpoint'), el('th', {}, 'Provider'), el('th', {}, 'Base URL'), el('th', {}, 'Status'), el('th', { class: 'right' }, 'Latency'))),
+      el('thead', {}, el('tr', {}, el('th', {}, 'Server'), el('th', {}, 'Type'), el('th', {}, 'Address'), el('th', {}, 'Status'), el('th', { class: 'right' }, 'Response time'))),
       el('tbody', {}, eps.map((e) => el('tr', {}, el('td', {}, el('b', {}, e.name)), el('td', {}, e.provider), el('td', { class: 'mono' }, e.api_base),
-        el('td', {}, pill(e.ok ? 'ok' : 'err', e.ok ? e.detail : 'down'), e.ok ? '' : el('div', { class: 'muted small' }, e.detail)), el('td', { class: 'right' }, e.latency_ms != null ? `${e.latency_ms} ms` : '–')))));
+        el('td', {}, pill(e.ok ? 'ok' : 'err', e.ok ? 'reachable' : 'unreachable'), el('div', { class: 'muted small' }, e.detail)), el('td', { class: 'right' }, e.latency_ms != null ? `${e.latency_ms} ms` : '–')))));
   }
 
   function runsTable(runs) {
-    if (!runs.length) return el('div', { class: 'empty' }, 'No runs yet.');
+    if (!runs.length) return el('div', { class: 'empty' }, 'No runs yet. Use “New research run” at the top right.');
     return el('table', { class: 'tbl' },
-      el('thead', {}, el('tr', {}, el('th', {}, 'Run'), el('th', {}, 'Status'), el('th', {}, 'Profile'), el('th', {}, 'Task'), el('th', {}, 'Started'), el('th', { class: 'right' }, 'Elapsed'), el('th', {}, ''))),
+      el('thead', {}, el('tr', {}, el('th', {}, 'Run'), el('th', {}, 'Status'), el('th', {}, 'Profile'), el('th', {}, 'Task'), el('th', {}, 'Started'), el('th', { class: 'right' }, 'Duration'), el('th', {}, ''))),
       el('tbody', {}, runs.map((r) => el('tr', { class: 'clickable', onclick: () => (location.hash = `#/run/${r.id}`) },
         el('td', {}, el('b', {}, r.label || r.workspace_name || r.id), r.resumed ? el('span', { class: 'badge' }, 'resumed') : ''),
-        el('td', {}, pill(r.status)), el('td', {}, r.profile || el('span', { class: 'muted' }, 'cli')),
+        el('td', {}, pill(r.status)), el('td', { class: 'nowrap' }, r.profile || el('span', { class: 'muted', title: 'Started from the command line, not from this panel' }, 'command line')),
         el('td', { class: 'ellipsis', title: r.task || '' }, r.task || el('span', { class: 'muted' }, '—')),
         el('td', { class: 'nowrap' }, fmtTime(r.started)), el('td', { class: 'right nowrap' }, fmtDur(r.elapsed)),
         el('td', { class: 'right' }, r.status === 'running' ? el('button', { class: 'btn sm danger', onclick: (e) => { e.stopPropagation(); stopRun(r.id); } }, 'Stop') : '')))));
@@ -143,11 +147,12 @@
 
   // ------------------------------------------------------------------ runs
   async function viewRuns(view) {
-    crumbs('Runs');
+    crumbs('Research runs');
     const render = async () => {
       const runs = await api('/api/runs');
       view.innerHTML = '';
-      view.append(card('All runs', runsTable(runs), true, el('div', { class: 'row' }, el('span', { class: 'muted small' }, `${runs.length} workspaces under results/`))));
+      view.append(el('p', { class: 'help' }, 'Every run has its own folder under ', el('code', {}, 'results/'), '. Click a row to follow it or to collect its outputs. ', el('b', {}, 'Ended'), ' means the run stopped while the panel was down (for example after a reboot); open it and use Resume to continue.'));
+      view.append(card('All research runs', runsTable(runs), true, el('div', { class: 'row' }, el('span', { class: 'muted small' }, `${runs.length} run${runs.length === 1 ? '' : 's'}`))));
     };
     every(5000, () => render().catch(() => {}));
   }
@@ -156,42 +161,44 @@
     const profiles = state.profiles || (await api('/api/profiles'));
     const f = {};
     const body = el('div', { class: 'stack' },
-      resumeWorkspace ? el('div', { class: 'muted' }, `Resuming workspace ${resumeWorkspace}. The agents re-read its files and memory.`) : '',
-      field('Research task', (f.task = el('textarea', { class: 'input', placeholder: 'Describe the research question, constraints, datasets, success criteria…' }))),
+      resumeWorkspace ? el('div', { class: 'help' }, `Resuming run ${resumeWorkspace}: the agents re-read the files and memory already in its folder and continue from there. Tell them what to do next.`) : '',
+      field(resumeWorkspace ? 'Instruction for the agents' : 'What should the agents research?', (f.task = el('textarea', { class: 'input', placeholder: resumeWorkspace ? 'e.g. Continue from where you stopped: the idea is in working_idea.json, run the experiments next.' : 'e.g. Does label smoothing improve a small CNN on CIFAR-10? Compare against a baseline without it and report test accuracy.' })),
+        el('div', { class: 'hint' }, 'State a model, a dataset and what to compare. The experiment stage trains and evaluates code, so a question without anything to train (“what causes X?”) cannot complete.')),
       el('div', { class: 'grid cols-2' },
-        field('LLM profile', (f.profile = el('select', { class: 'input' }, profiles.profiles.map((p) => el('option', { value: p, selected: p === profiles.active ? '' : null }, p + (p === profiles.active ? ' (active)' : '')))))),
-        field('Label (optional)', (f.label = el('input', { class: 'input', placeholder: 'e.g. paraphrase-hallucination-v1' }))),
+        field('Model profile', (f.profile = el('select', { class: 'input' }, profiles.profiles.map((p) => el('option', { value: p, selected: p === profiles.active ? '' : null }, p + (p === profiles.active ? ' (active)' : ''))))), el('div', { class: 'hint' }, 'Which models the agents use (Models & profiles page).')),
+        field('Name (optional)', (f.label = el('input', { class: 'input', placeholder: 'e.g. label-smoothing-cifar10' })), el('div', { class: 'hint' }, 'Shown in the run list instead of the folder name.')),
       ),
-      el('div', { class: 'grid cols-2' },
-        field('Override every role with one model (optional)', (f.model = el('input', { class: 'input mono', placeholder: 'e.g. qwen3:14b' }))),
-        el('div', { class: 'stack', style: 'justify-content:flex-end' },
-          el('label', { class: 'check' }, (f.planning = el('input', { type: 'checkbox' })), 'Enable periodic planning steps'),
-          el('label', { class: 'check' }, (f.debug = el('input', { type: 'checkbox' })), 'LiteLLM debug logging'),
-          el('label', { class: 'check' }, (f.phoenix = el('input', { type: 'checkbox' })), 'Phoenix tracing (needs collector)'),
-        ),
-      ),
+      el('details', { class: 'adv' }, el('summary', {}, 'Advanced options'), el('div', { class: 'stack' },
+        field('Use one model for every role (optional)', (f.model = el('input', { class: 'input mono', placeholder: 'e.g. qwen3:14b' })), el('div', { class: 'hint' }, 'Overrides the profile for this run only.')),
+        el('label', { class: 'check' }, (f.planning = el('input', { type: 'checkbox' })), 'Let the manager re-plan every few steps'),
+        el('label', { class: 'check' }, (f.debug = el('input', { type: 'checkbox' })), 'Verbose model-call logging (LiteLLM debug)'),
+        el('label', { class: 'check' }, (f.phoenix = el('input', { type: 'checkbox' })), 'Phoenix tracing (needs a running collector)'),
+      )),
       el('div', { class: 'row', style: 'justify-content:flex-end' },
         el('button', { class: 'btn ghost', onclick: modal.close }, 'Cancel'),
         el('button', { class: 'btn primary', onclick: async () => {
           const task = f.task.value.trim();
-          if (task.length < 5) return toast('Please describe the task', 'warn');
+          if (task.length < 5) return toast('Please describe what to research', 'warn');
           try {
             const run = await api('/api/runs', { method: 'POST', body: { task, profile: f.profile.value, label: f.label.value || null, model_override: f.model.value || null, enable_planning: f.planning.checked, debug: f.debug.checked, phoenix: f.phoenix.checked, resume_workspace: resumeWorkspace } });
             modal.close(); toast('Run started', 'ok'); location.hash = `#/run/${run.id}`;
           } catch (e) { toast(e.message, 'err'); }
-        } }, resumeWorkspace ? 'Resume run' : 'Start run')),
+        } }, resumeWorkspace ? 'Resume run' : 'Start research run')),
     );
-    modal.open(resumeWorkspace ? 'Resume run' : 'New run', body);
+    modal.open(resumeWorkspace ? 'Resume run' : 'New research run', body);
     f.task.focus();
   }
-  const field = (label, input) => el('div', { class: 'field' }, el('label', {}, label), input);
+  const field = (label, input, hint = null) => el('div', { class: 'field' }, el('label', {}, label), input, hint || '');
   $('#btn-new-run').onclick = () => newRunDialog();
 
   // ------------------------------------------------------------------ run detail
   async function viewRun(view, id, tab = 'console') {
     let run = await api(`/api/runs/${id}`);
-    crumbs('Runs', run.label || run.workspace_name || id);
+    crumbs('Research runs', run.label || run.workspace_name || id);
     const head = el('div', { class: 'card' });
+    let act = null;
+    const loadAct = async () => { try { act = await api(`/api/runs/${id}/activity`); } catch (_) { act = null; } };
+    await loadAct();
     const tabs = el('div', { class: 'tabs' });
     const pane = el('div');
     view.append(head, tabs, pane);
@@ -202,23 +209,23 @@
         el('div', { class: 'row between' },
           el('div', { class: 'row' }, el('h2', { style: 'margin:0;font-size:18px' }, run.label || run.workspace_name || id), pill(run.status), run.profile ? el('span', { class: 'badge' }, run.profile) : ''),
           el('div', { class: 'row' },
-            run.status === 'running' ? el('button', { class: 'btn danger', onclick: () => stopRun(id) }, '■ Stop') : '',
+            run.status === 'running' ? el('button', { class: 'btn danger', onclick: () => stopRun(id) }, '■ Stop run') : '',
             run.status !== 'running' && run.status !== 'external' ? el('button', { class: 'btn', onclick: () => newRunDialog(run.workspace_name || id) }, '↻ Resume') : '',
             run.status === 'external' ? el('button', { class: 'btn', onclick: () => newRunDialog(run.workspace_name || id) }, '↻ Resume') : '',
             run.status !== 'running' ? el('button', { class: 'btn ghost', onclick: async () => { if (!confirm('Delete this workspace and all its files? This cannot be undone.')) return; try { await api(`/api/runs/${id}`, { method: 'DELETE' }); toast('Workspace deleted', 'warn'); location.hash = '#/runs'; } catch (e) { toast(e.message, 'err'); } } }, 'Delete') : '',
           )),
         el('dl', { class: 'kvs', style: 'margin-top:12px' },
-          el('dt', {}, 'Workspace'), el('dd', { class: 'mono' }, run.workspace || '–'),
-          el('dt', {}, 'Started'), el('dd', {}, `${fmtTime(run.started)} · elapsed ${fmtDur(run.elapsed)}${run.pid ? ` · pid ${run.pid}` : ''}${run.exit_code != null ? ` · exit ${run.exit_code}` : ''}`),
-          el('dt', {}, 'Agents'), el('dd', {}, (run.summary?.agents || []).join(', ') || '–'),
           el('dt', {}, 'Task'), el('dd', { class: 'task-text' }, run.task || '—'),
+          el('dt', {}, 'Started'), el('dd', {}, `${fmtTime(run.started)} · ${run.status === 'running' ? 'running for' : 'took'} ${fmtDur(run.elapsed)}${run.exit_code != null && run.exit_code !== 0 ? ` · exit code ${run.exit_code}` : ''}`),
+          el('dt', {}, 'Folder'), el('dd', { class: 'mono small' }, run.workspace || '–'),
         ),
+        pipelineStrip(act, run),
         deliverablesBox(id, run)));
     };
     renderHead();
-    state.timers.push(setInterval(async () => { try { const fresh = await api(`/api/runs/${id}`); if (fresh.status !== run.status || Math.abs(fresh.elapsed - run.elapsed) > 20) { run = fresh; renderHead(); } } catch (_) { /* ignore */ } }, 5000));
+    state.timers.push(setInterval(async () => { try { const fresh = await api(`/api/runs/${id}`); await loadAct(); if (fresh.status !== run.status || Math.abs(fresh.elapsed - run.elapsed) > 20 || act) { run = fresh; renderHead(); } } catch (_) { /* ignore */ } }, 10000));
 
-    const tabDefs = [['console', 'Console'], ['steps', 'Steps'], ['llm', 'LLM calls'], ['messages', 'Messages'], ['files', 'Files'], ['control', 'Control']];
+    const tabDefs = [['console', 'Live log'], ['steps', 'Agent timeline'], ['llm', 'Model calls'], ['messages', 'Agent messages'], ['files', 'Files'], ['control', 'Intervene']];
     const renderTabs = (active) => { tabs.innerHTML = ''; tabDefs.forEach(([k, label]) => tabs.append(el('button', { class: k === active ? 'active' : '', onclick: () => { location.hash = `#/run/${id}/${k}`; } }, label))); };
     renderTabs(tab);
     pane.innerHTML = '';
@@ -239,6 +246,7 @@
     let autoscroll = true;
     const box = el('div', { class: 'console' });
     const status = el('span', { class: 'muted small' }, 'loading…');
+    pane.append(el('p', { class: 'help' }, 'Raw output of the run as it happens: every code block the agents execute, tool results and errors. For a readable view of who is doing what, use the ', el('b', {}, 'Agent timeline'), ' tab.'));
     pane.append(el('div', { class: 'toolbar' },
       el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: '', onchange: (e) => { autoscroll = e.target.checked; } }), 'Auto-scroll'),
       el('button', { class: 'btn sm', onclick: () => { box.innerHTML = ''; } }, 'Clear view'),
@@ -257,8 +265,8 @@
     }
   }
 
-  const AGENT_COLORS = { manager_agent: '#93c5fd', ideation_agent: '#c4b5fd', experimentation_agent: '#fdba74', resource_preparation_agent: '#5eead4', writeup_agent: '#86efac', reviewer_agent: '#fcd34d', proofreading_agent: '#f9a8d4', typocheck_agent: '#f9a8d4' };
-  const agentColor = (a) => AGENT_COLORS[a] || '#cbd5e1';
+  const AGENT_COLORS = { manager_agent: '#2458d6', ideation_agent: '#6d3fc4', experimentation_agent: '#c2410c', resource_preparation_agent: '#0f766e', writeup_agent: '#15803d', reviewer_agent: '#b45309', proofreading_agent: '#be185d', typocheck_agent: '#be185d' };
+  const agentColor = (a) => AGENT_COLORS[a] || '#64748b';
   const agentTag = (a, extra = '') => el('span', { class: `agent-tag ${extra}`, style: `--c:${agentColor(a)}` }, (a || '?').replace(/_agent$/, ''));
   const shortTask = (t, n = 160) => (t && t.length > n ? t.slice(0, n) + '…' : t || '');
   const ago = (sec) => (sec == null ? '' : sec < 90 ? `${Math.round(sec)} s ago` : sec < 5400 ? `${Math.round(sec / 60)} min ago` : `${(sec / 3600).toFixed(1)} h ago`);
@@ -309,7 +317,7 @@
     }
     const last = act.last_call;
     lines.push(el('div', { class: 'now-line' }, el('span', { class: 'now-k' }, 'Thinking now'), last ? agentTag(last.agent, 'big') : el('span', { class: 'muted' }, '–'), last ? el('span', { class: 'muted' }, `last model call ${ago(last.age)}${last.age > 1800 ? ' · a long gap usually means a tool is running (experiment, LaTeX, download)' : ''}`) : ''));
-    box.append(el('div', { class: 'card-body' }, el('div', { class: 'row', style: 'margin-bottom:8px' }, el('span', { class: 'pill running' }, 'live'), el('b', {}, 'What is happening now')), ...lines));
+    box.append(el('div', { class: 'card-body' }, el('div', { class: 'row', style: 'margin-bottom:8px' }, el('span', { class: 'pill running' }, 'Live'), el('b', {}, 'What is happening now')), ...lines));
     return box;
   }
 
@@ -331,6 +339,7 @@
       const open = new Set([...pane.querySelectorAll('.step[data-open="1"]')].map((s) => s.dataset.key));
       const collapsed = new Set([...pane.querySelectorAll('.session[data-collapsed="1"]')].map((s) => s.dataset.session));
       pane.innerHTML = '';
+      pane.append(el('p', { class: 'help' }, 'Who is doing what. The manager delegates to one specialist at a time; each specialist works in numbered steps (one code block each). A step is listed when it finishes; click it to see the model output, tool calls and results.'));
       pane.append(nowBox(act, run));
       const steps = act.steps;
       if (!steps.length) return pane.append(el('div', { class: 'empty' }, 'No finished steps yet. A step is written when the agent finishes it, so the first one shows up after the manager\'s first delegation returns; the box above tracks what is running meanwhile.'));
@@ -378,14 +387,15 @@
       const d = await api(`/api/runs/${id}/llm`);
       pane.innerHTML = '';
       const t = d.total;
+      pane.append(el('p', { class: 'help' }, 'Every request the agents sent to a language model, with token counts and time spent waiting for the answer. Useful for cost and speed; the Agent timeline is the better place to follow progress.'));
       pane.append(el('div', { class: 'grid cols-4' },
-        stat('LLM calls', fmtNum(t.calls), `${t.errors} errors`),
-        stat('Prompt tokens', fmtNum(t.prompt_tokens), 'input to the models'),
-        stat('Completion tokens', fmtNum(t.completion_tokens), 'generated'),
-        stat('Model time', fmtDur(t.duration_ms / 1000), t.calls ? `avg ${(t.duration_ms / t.calls / 1000).toFixed(1)} s / call` : '')));
+        stat('Model calls', fmtNum(t.calls), t.errors ? `${t.errors} failed` : 'none failed'),
+        stat('Input tokens', fmtNum(t.prompt_tokens), 'sent to the models'),
+        stat('Output tokens', fmtNum(t.completion_tokens), 'generated by the models'),
+        stat('Time in models', fmtDur(t.duration_ms / 1000), t.calls ? `average ${(t.duration_ms / t.calls / 1000).toFixed(1)} s per call` : '')));
       const per = Object.entries(d.per_agent);
       if (per.length) pane.append(el('div', { style: 'margin-top:14px' }, card('Per agent', el('table', { class: 'tbl' },
-        el('thead', {}, el('tr', {}, el('th', {}, 'Agent'), el('th', { class: 'right' }, 'Calls'), el('th', { class: 'right' }, 'Prompt tok'), el('th', { class: 'right' }, 'Completion tok'), el('th', { class: 'right' }, 'Time'), el('th', { class: 'right' }, 'Errors'))),
+        el('thead', {}, el('tr', {}, el('th', {}, 'Agent'), el('th', { class: 'right' }, 'Calls'), el('th', { class: 'right' }, 'Input tokens'), el('th', { class: 'right' }, 'Output tokens'), el('th', { class: 'right' }, 'Time'), el('th', { class: 'right' }, 'Failed'))),
         el('tbody', {}, per.map(([a, v]) => el('tr', {}, el('td', {}, el('b', {}, a)), el('td', { class: 'right' }, fmtNum(v.calls)), el('td', { class: 'right' }, fmtNum(v.prompt_tokens)), el('td', { class: 'right' }, fmtNum(v.completion_tokens)), el('td', { class: 'right' }, fmtDur(v.duration_ms / 1000)), el('td', { class: 'right' }, v.errors))))), true)));
       const recent = d.recent.slice().reverse();
       pane.append(el('div', { style: 'margin-top:14px' }, card(`Recent calls (${recent.length})`, recent.length ? el('div', {}, recent.map((c) => {
@@ -402,34 +412,64 @@
     const render = async () => {
       const msgs = await api(`/api/runs/${id}/messages`);
       pane.innerHTML = '';
-      if (!msgs.length) return pane.append(el('div', { class: 'empty' }, 'No inter-agent messages yet. The manager writes them when it delegates to workers.'));
+      pane.append(el('p', { class: 'help' }, 'Message files the agents leave for each other in the run folder when they hand work over (task briefs, reports back to the manager).'));
+      if (!msgs.length) return pane.append(el('div', { class: 'empty' }, 'No messages between agents yet. They appear when the manager hands a task to a specialist.'));
       msgs.slice().reverse().forEach((m) => pane.append(el('div', { class: 'step' }, el('div', { class: 'step-head' }, el('span', { class: 'agent mono' }, m.name), el('span', { class: 'grow' }), el('span', { class: 'muted small' }, fmtTime(m.mtime))), el('div', { class: 'step-body' }, el('pre', {}, m.text)))));
     };
     every(10000, () => render().catch(() => {}));
   }
 
-  // "Where is the final report?" — the run's outputs, with direct links, on top of the run page.
+  // Pipeline progress: which stage is done, active or still to come, from the agents' activity and the outputs.
+  const STAGES = [
+    ['ideation_agent', 'Ideation', 'research idea'], ['experimentation_agent', 'Experiments', 'train & evaluate'],
+    ['resource_preparation_agent', 'Resources', 'organise results'], ['writeup_agent', 'Write-up', 'LaTeX → PDF'],
+    ['reviewer_agent', 'Review', 'score the paper'], ['proofreading_agent', 'Proofreading', 'final polish'],
+  ];
+  function pipelineStrip(act, run) {
+    const d = run.summary?.deliverables || {};
+    const running = run.status === 'running';
+    const produced = { ideation_agent: !!d.idea, experimentation_agent: !!(d.experiments && d.experiments.length), writeup_agent: !!d.paper, reviewer_agent: !!(d.reviews && d.reviews.length) };
+    const stats = Object.fromEntries((act?.agents || []).map((a) => [a.agent, a]));
+    const activeNow = new Set();
+    if (running && act) { if (act.active_agent) activeNow.add(act.active_agent); (act.current?.delegations || []).forEach((x) => activeNow.add(x.agent)); }
+    const started = STAGES.map(([a]) => !!stats[a] && stats[a].steps > 0);
+    const strip = el('div', { class: 'pipeline' });
+    STAGES.forEach(([agent, name, what], i) => {
+      const st = stats[agent];
+      const laterStarted = started.slice(i + 1).some(Boolean);
+      let cls = 'pending', sub = what;
+      if (activeNow.has(agent) && !activeNow.has('manager_agent') || (activeNow.has(agent) && agent !== 'manager_agent')) { cls = 'active'; sub = 'working now'; }
+      else if (produced[agent] || (st && st.steps > 0 && laterStarted)) { cls = 'done'; sub = st ? `done · ${st.steps} step${st.steps === 1 ? '' : 's'}` : 'output present'; }
+      else if (st && st.steps > 0) { cls = running ? 'active' : (st.errors ? 'failed' : 'pending'); sub = running ? `${st.steps} step${st.steps === 1 ? '' : 's'} so far` : (st.errors ? `stopped with ${st.errors} error${st.errors === 1 ? '' : 's'}` : 'started, not finished'); }
+      strip.append(el('div', { class: `stage ${cls}`, title: `${name}: ${what}` }, el('div', { class: 's-name' }, name), el('div', { class: 's-sub' }, sub)));
+    });
+    return strip;
+  }
+
+  // "Where is the final report?": the run's outputs with direct links, on top of the run page.
   function deliverablesBox(id, run) {
     const d = run.summary?.deliverables || {};
     const fileUrl = (p) => `/api/runs/${id}/file?path=${encodeURIComponent(p)}`;
     const openInFiles = (p) => el('a', { href: `#/run/${id}/files?open=${encodeURIComponent(p)}` }, p);
     const rowFor = (label, node, hint) => el('div', { class: 'deliv-row' }, el('span', { class: 'deliv-label' }, label), el('span', { class: 'deliv-value' }, node), hint ? el('span', { class: 'muted small' }, hint) : '');
-    const missing = (what) => el('span', { class: 'muted' }, run.status === 'running' ? `${what} not produced yet` : `${what} not produced`);
+    const ready = (...nodes) => el('span', { class: 'ready' }, ...nodes);
+    const todo = (stage) => el('span', { class: 'todo' }, run.status === 'running' ? `not yet · produced by the ${stage} stage` : `not produced · the ${stage} stage did not complete`);
     const rows = [];
     rows.push(rowFor('Paper (PDF)', d.paper
-      ? el('span', {}, el('a', { class: 'btn sm primary', href: fileUrl(d.paper.path) + '&raw=true', target: '_blank' }, '⬇ Download PDF'), ' ', openInFiles(d.paper.path), el('span', { class: 'muted small' }, ` · ${fmtBytes(d.paper.size)} · ${fmtTime(d.paper.mtime)}`))
-      : missing('PDF'), d.paper ? '' : 'written by writeup_agent to paper_workspace/final_paper.pdf once experiments are done'));
-    if (d.latex) rows.push(rowFor('LaTeX source', openInFiles(d.latex)));
-    rows.push(rowFor('Research idea', d.idea ? openInFiles(d.idea) : missing('working_idea.json')));
-    rows.push(rowFor('Experiment results', d.experiments?.length ? el('span', {}, d.experiments.map((p) => el('span', {}, openInFiles(p), ' '))) : missing('experiment_results.json'), d.figures ? `${d.figures} figure${d.figures === 1 ? '' : 's'}` : ''));
-    rows.push(rowFor('Review reports', d.reviews?.length ? el('span', {}, d.reviews.map((p) => el('span', {}, openInFiles(p), ' '))) : missing('reviewer report')));
-    return el('div', { class: 'deliverables' }, el('div', { class: 'deliv-title' }, 'Deliverables', el('span', { class: 'muted small' }, ' — everything else is under the Files tab')), ...rows);
+      ? ready(el('a', { class: 'btn sm primary', href: fileUrl(d.paper.path) + '&raw=true', target: '_blank' }, '⬇ Download PDF'), ' ', openInFiles(d.paper.path), el('span', { class: 'muted small' }, ` · ${fmtBytes(d.paper.size)} · ${fmtTime(d.paper.mtime)}`))
+      : todo('write-up')));
+    if (d.latex) rows.push(rowFor('LaTeX source', ready(openInFiles(d.latex))));
+    rows.push(rowFor('Research idea', d.idea ? ready(openInFiles(d.idea)) : todo('ideation')));
+    rows.push(rowFor('Experiment results', d.experiments?.length ? ready(...d.experiments.map((p) => el('span', {}, openInFiles(p), ' '))) : todo('experiments'), d.figures ? `${d.figures} figure${d.figures === 1 ? '' : 's'}` : ''));
+    rows.push(rowFor('Reviewer report', d.reviews?.length ? ready(...d.reviews.map((p) => el('span', {}, openInFiles(p), ' '))) : todo('review')));
+    return el('div', { class: 'deliverables' }, el('div', { class: 'deliv-title' }, 'Outputs', el('span', { class: 'muted small' }, ' · everything else the agents wrote is under the Files tab')), ...rows);
   }
 
   async function tabFiles(pane, id) {
     const list = el('div', { class: 'file-list' });
-    const viewer = el('div', { class: 'file-view' }, el('div', { class: 'empty' }, 'Select a file'));
+    const viewer = el('div', { class: 'file-view' }, el('div', { class: 'empty' }, 'Select a file on the left'));
     const refresh = el('button', { class: 'btn sm', onclick: () => load() }, '↻ Refresh');
+    pane.append(el('p', { class: 'help' }, 'Everything in the run folder. Click a file to view it; images and the PDF render inline, and “raw” opens or downloads the original.'));
     pane.append(el('div', { class: 'toolbar' }, refresh, el('span', { class: 'muted small', id: 'file-count' })), el('div', { class: 'files' }, list, viewer));
     const openFile = async (f, node) => {
       list.querySelectorAll('.f').forEach((n) => n.classList.remove('active')); node.classList.add('active');
@@ -452,26 +492,26 @@
 
   async function tabControl(pane, id, run) {
     const instr = el('textarea', { class: 'input', placeholder: 'e.g. Drop idea 2, it duplicates Smith et al. 2024. Focus the experiments on the 5K subset only.' });
-    const mode = el('select', { class: 'input' }, el('option', { value: 'm' }, 'Modify the current task (keeps context)'), el('option', { value: 'n' }, 'Give a new task'));
+    const mode = el('select', { class: 'input' }, el('option', { value: 'm' }, 'Adjust the current task (agents keep their context)'), el('option', { value: 'n' }, 'Replace it with a new task'));
     const history = el('div');
     const loadHistory = async () => { const h = await api(`/api/runs/${id}/interrupts`); history.innerHTML = ''; if (!h.length) return history.append(el('div', { class: 'muted small' }, 'No instructions sent yet.')); h.slice().reverse().forEach((n) => history.append(el('div', { class: 'step' }, el('div', { class: 'step-head' }, pill('finished', n.mode === 'm' ? 'modify' : 'new task'), el('span', { class: 'muted small' }, fmtTime(n.time))), el('div', { class: 'step-body' }, el('pre', {}, n.instruction))))); };
     pane.append(el('div', { class: 'grid cols-2' },
-      card('Human-in-the-loop instruction', el('div', { class: 'stack' },
-        el('div', { class: 'muted small' }, 'Sends an interrupt to the running manager over its control port. The agent pauses at its next step boundary, appends your instruction to its memory and continues.'),
-        field('Instruction', instr), field('How to apply', mode),
+      card('Send an instruction to the running agents', el('div', { class: 'stack' },
+        el('div', { class: 'muted small' }, 'The manager reads it when its current step finishes, adds it to its memory and carries on. Use it to steer the run without stopping it.'),
+        field('Instruction', instr), field('How to apply it', mode),
         el('div', { class: 'row' }, el('button', { class: 'btn primary', disabled: run.status === 'running' ? null : '', onclick: async () => { const t = instr.value.trim(); if (!t) return toast('Write an instruction first', 'warn'); try { const r = await api(`/api/runs/${id}/interrupt`, { method: 'POST', body: { instruction: t, mode: mode.value } }); toast(r.note, 'ok'); instr.value = ''; loadHistory(); } catch (e) { toast(e.message, 'err'); } } }, 'Send to agent'),
           run.status !== 'running' ? el('span', { class: 'muted small' }, 'Only available while the run is running.') : ''))),
       el('div', { class: 'stack' },
-        card('Lifecycle', el('div', { class: 'stack' },
-          el('div', { class: 'row' }, el('button', { class: 'btn danger', disabled: run.status === 'running' ? null : '', onclick: () => stopRun(id) }, '■ Stop run'), el('span', { class: 'muted small' }, 'Terminates the launcher and every child process (experiment subprocesses included). Workspace files are kept.')),
-          el('div', { class: 'row' }, el('button', { class: 'btn', disabled: run.status !== 'running' ? null : '', onclick: () => newRunDialog(run.workspace_name || id) }, '↻ Resume with a new instruction'), el('span', { class: 'muted small' }, 'Starts a new launcher on this workspace; agents reload their memory files.')))),
-        card('Instruction history', history))));
+        card('Run controls', el('div', { class: 'stack' },
+          el('div', { class: 'row' }, el('button', { class: 'btn danger', disabled: run.status === 'running' ? null : '', onclick: () => stopRun(id) }, '■ Stop run'), el('span', { class: 'muted small' }, 'Ends the run now, including any experiment still training. Files already written are kept.')),
+          el('div', { class: 'row' }, el('button', { class: 'btn', disabled: run.status !== 'running' ? null : '', onclick: () => newRunDialog(run.workspace_name || id) }, '↻ Resume this run'), el('span', { class: 'muted small' }, 'Starts the agents again in this folder; they reload what they had written and continue with your instruction.')))),
+        card('Instructions sent so far', history))));
     loadHistory();
   }
 
   // ------------------------------------------------------------------ roles & models
   async function viewRoles(view, selected) {
-    crumbs('Roles & Models');
+    crumbs('Models & profiles');
     const profiles = await api('/api/profiles');
     const name = selected || profiles.active || profiles.profiles[0];
     const prof = await api(`/api/profiles/${name}`);
@@ -483,6 +523,7 @@
     const rolesCard = el('div');
     const extraCard = el('div', { class: 'grid cols-2', style: 'margin-top:14px' });
     const yamlCard = el('div', { style: 'margin-top:14px' });
+    view.append(el('p', { class: 'help' }, 'A ', el('b', {}, 'profile'), ' says which model each agent role uses and where that model is served. New runs use the ', el('b', {}, 'active'), ' profile; edits apply to runs started after you save. Only open-weight models are accepted while the policy below is on.'));
     view.append(header, el('div', { style: 'margin-top:14px' }, rolesCard), extraCard, yamlCard);
 
     const endpointNames = () => Object.keys(cfg.endpoints || {});
@@ -507,11 +548,11 @@
       const sel = el('select', { class: 'input', style: 'width:220px', onchange: (e) => { location.hash = `#/roles/${e.target.value}`; } }, profiles.profiles.map((p) => el('option', { value: p, selected: p === name ? '' : null }, p + (p === profiles.active ? '  (active)' : ''))));
       header.append(el('div', { class: 'card-body row between' },
         el('div', { class: 'row' }, el('div', { class: 'field' }, el('label', {}, 'Profile'), sel),
-          el('div', { class: 'field' }, el('label', {}, 'Executor for agent code'), el('select', { class: 'input', onchange: (e) => { cfg.executor = e.target.value; markDirty(); } }, ['local', 'docker'].map((v) => el('option', { value: v, selected: (cfg.executor || 'local') === v ? '' : null }, v === 'local' ? 'local process' : 'docker sandbox (workers)')))),
+          el('div', { class: 'field' }, el('label', {}, 'Where agent code runs'), el('select', { class: 'input', onchange: (e) => { cfg.executor = e.target.value; markDirty(); } }, ['local', 'docker'].map((v) => el('option', { value: v, selected: (cfg.executor || 'local') === v ? '' : null }, v === 'local' ? 'on this machine (recommended)' : 'docker sandbox (experimental)')))),
           el('div', { class: 'field' }, el('label', {}, 'Policy'), el('label', { class: 'check', style: 'height:36px' }, el('input', { type: 'checkbox', checked: cfg.open_only !== false ? '' : null, onchange: (e) => { cfg.open_only = e.target.checked; markDirty(); } }), 'Open-weight models only'))),
         el('div', { class: 'row' },
-          name !== profiles.active ? el('button', { class: 'btn', onclick: async () => { try { await api(`/api/profiles/${name}/activate`, { method: 'POST' }); toast(`${name} is now the active profile`, 'ok'); refreshSidebar(); location.hash = `#/roles/${name}`; navigate(); } catch (e) { toast(e.message, 'err'); } } }, '★ Make active') : el('span', { class: 'pill ok' }, 'active profile'),
-          el('button', { class: 'btn', onclick: async () => { const j = await api(`/api/profiles/${name}/smoke`, { method: 'POST' }); toast('Smoke test started', 'ok'); smokeDialog(j.id); } }, '⚡ Smoke test'),
+          name !== profiles.active ? el('button', { class: 'btn', onclick: async () => { try { await api(`/api/profiles/${name}/activate`, { method: 'POST' }); toast(`${name} is now the active profile`, 'ok'); refreshSidebar(); location.hash = `#/roles/${name}`; navigate(); } catch (e) { toast(e.message, 'err'); } } }, '★ Make active') : el('span', { class: 'pill ok' }, 'Active profile'),
+          el('button', { class: 'btn', onclick: async () => { const j = await api(`/api/profiles/${name}/smoke`, { method: 'POST' }); toast('Smoke test started', 'ok'); smokeDialog(j.id); } }, '⚡ Test the models'),
           el('button', { class: 'btn', onclick: () => cloneDialog() }, '⧉ Save as…'),
           saveBtn)));
     };
@@ -537,12 +578,12 @@
 
     const renderRoles = (problems = resolved.problems || []) => {
       rolesCard.innerHTML = '';
-      rolesCard.append(card('Role → model assignment', el('div', {},
-        problems.length ? el('div', { class: 'card-body', style: 'color:#fca5a5' }, problems.map((p) => el('div', {}, '⚠ ' + p))) : '',
+      rolesCard.append(card('Which model each agent role uses', el('div', {},
+        problems.length ? el('div', { class: 'problems' }, problems.map((p) => el('div', {}, '⚠ ' + p))) : '',
         el('table', { class: 'tbl roles-table' },
-          el('thead', {}, el('tr', {}, el('th', {}, 'Role'), el('th', {}, 'Endpoint'), el('th', {}, 'Model'), el('th', {}, 'Context'), el('th', {}, 'Max tokens'), el('th', {}, 'Temp'), el('th', {}, 'Family'), el('th', {}, ''))),
+          el('thead', {}, el('tr', {}, el('th', {}, 'Role'), el('th', {}, 'Server'), el('th', {}, 'Model'), el('th', {}, 'Context window'), el('th', {}, 'Max output tokens'), el('th', {}, 'Temperature'), el('th', {}, 'Family'), el('th', {}, ''))),
           el('tbody', {}, resolved.roles.map(roleRow)))), true,
-        el('span', { class: 'muted small' }, 'Edit a cell to override that role; empty or equal-to-default values fall back to “default”. Changes apply to runs started after saving.')));
+        el('span', { class: 'muted small' }, 'Roles without their own value use the “default” row. Clear a cell to go back to the default.')));
     };
 
     const renderExtra = () => {
@@ -557,16 +598,16 @@
         card('Experiment subprocess (AI-Scientist tree search)', el('div', { class: 'stack' },
           field('Endpoint', el('select', { class: 'input sm', onchange: (e) => { exp.endpoint = e.target.value; markDirty(); scheduleResolve(); } }, epOpts(exp.endpoint))),
           el('div', { class: 'grid cols-2' }, field('Code model', txt(exp, 'code_model')), field('Feedback model', txt(exp, 'feedback_model')), field('Report model', txt(exp, 'report_model')), field('VLM model', txt(exp, 'vlm_model'))))),
-        card('Endpoints', el('div', { class: 'stack' },
+        card('Model servers (endpoints)', el('div', { class: 'stack' },
           ...Object.entries(cfg.endpoints || {}).map(([n, e]) => el('div', { class: 'row' }, el('b', { style: 'min-width:110px' }, n), el('select', { class: 'input sm', style: 'width:150px', onchange: (ev) => { e.provider = ev.target.value; markDirty(); scheduleResolve(); } }, ['ollama', 'vllm', 'openai_compatible', 'llamacpp', 'sglang'].map((p) => el('option', { value: p, selected: p === e.provider ? '' : null }, p))), el('input', { class: 'input sm mono grow', value: e.api_base || '', onchange: (ev) => { e.api_base = ev.target.value.trim(); markDirty(); scheduleResolve(); } }), el('button', { class: 'btn sm ghost', title: 'Remove endpoint', onclick: () => { delete cfg.endpoints[n]; markDirty(); renderExtra(); scheduleResolve(); } }, '✕'))),
           el('button', { class: 'btn sm', onclick: () => { const n = prompt('Endpoint name (e.g. vllm_b)'); if (!n) return; cfg.endpoints[n] = { provider: 'openai_compatible', api_base: 'http://127.0.0.1:8000/v1', api_key: 'EMPTY' }; markDirty(); renderExtra(); scheduleResolve(); } }, '＋ Add endpoint'),
           el('div', { class: 'muted small' }, '${VAR:-default} placeholders are expanded from .env at run time.'))),
-        card('Exported for tools', el('pre', { class: 'mono small', style: 'margin:0;white-space:pre-wrap' }, Object.entries(resolved.exported_env || {}).map(([k, v]) => `${k}=${v}`).join('\n') || '–')));
+        card('Environment passed to tools and subprocesses', el('pre', { class: 'mono small', style: 'margin:0;white-space:pre-wrap' }, Object.entries(resolved.exported_env || {}).map(([k, v]) => `${k}=${v}`).join('\n') || '–')));
     };
 
     const renderYaml = () => {
       yamlCard.innerHTML = '';
-      yamlCard.append(card('Profile source (read-only preview of what will be saved)', el('pre', { class: 'mono small', style: 'margin:0;white-space:pre-wrap;max-height:320px;overflow:auto' }, toYaml(cfg)), false, el('span', { class: 'muted small' }, `configs/llm/${name}.yaml`)));
+      yamlCard.append(card('Profile file as it will be saved (read-only preview)', el('pre', { class: 'mono small', style: 'margin:0;white-space:pre-wrap;max-height:320px;overflow:auto' }, toYaml(cfg)), false, el('span', { class: 'muted small' }, `configs/llm/${name}.yaml`)));
     };
     const renderAll = () => { renderHeader(); renderRoles(); renderExtra(); renderYaml(); };
     renderAll();
@@ -589,7 +630,7 @@
   async function smokeDialog(jobId) {
     const box = el('div', { class: 'console', style: 'height:50vh' });
     const status = el('span', { class: 'pill running' }, 'running');
-    modal.open('Smoke test', el('div', { class: 'stack' }, el('div', { class: 'row' }, status, el('span', { class: 'muted small' }, 'Sends one short prompt to every distinct model of the profile, then the experiment endpoint and the vision model.')), box));
+    modal.open('Model test', el('div', { class: 'stack' }, el('div', { class: 'row' }, status, el('span', { class: 'muted small' }, 'Sends one short prompt to every model in the profile, including the experiment and vision models, and reports which answered.')), box));
     let offset = 0;
     const timer = setInterval(async () => {
       try {
@@ -604,7 +645,7 @@
 
   // ------------------------------------------------------------------ system
   async function viewSystem(view) {
-    crumbs('System');
+    crumbs('System health');
     const render = async () => {
       const h = await api('/api/health');
       view.innerHTML = '';
@@ -618,19 +659,19 @@
         el('div', { class: 'grid cols-2', style: 'margin-top:14px' },
           card('GPUs', h.gpus.available ? el('table', { class: 'tbl' }, el('thead', {}, el('tr', {}, el('th', {}, 'Device'), el('th', {}, 'Memory'), el('th', { class: 'right' }, 'Util'), el('th', { class: 'right' }, 'Temp'), el('th', { class: 'right' }, 'Power'))), el('tbody', {}, gpuRows)) : el('div', { class: 'empty' }, `No GPU telemetry: ${h.gpus.error}. On the V100 server this table shows all eight cards.`), true),
           el('div', { class: 'stack' },
-            card('Services', el('table', { class: 'tbl' }, el('tbody', {},
-              el('tr', {}, el('td', {}, 'Docker engine'), el('td', {}, pill(h.docker.available ? 'ok' : 'warn', h.docker.available ? 'up' : 'down')), el('td', { class: 'muted small' }, h.docker.detail)),
-              el('tr', {}, el('td', {}, 'LaTeX (pdflatex)'), el('td', {}, pill(h.latex ? 'ok' : 'warn', h.latex ? 'found' : 'missing')), el('td', { class: 'muted small' }, h.latex ? 'write-up agent can compile PDFs' : 'install TeX Live or set PDFLATEX_BIN')),
-              el('tr', {}, el('td', {}, 'Repository'), el('td', {}, pill('ok', 'ok')), el('td', { class: 'muted small mono' }, h.root)))), true),
-            card('Endpoints of the active profile', endpointsTable(h.endpoints), true))),
-        el('div', { style: 'margin-top:14px' }, card('Background jobs', jobsTable(await api('/api/jobs')), true)));
+            card('Dependencies', el('table', { class: 'tbl' }, el('tbody', {},
+              el('tr', {}, el('td', {}, 'Docker engine'), el('td', {}, pill(h.docker.available ? 'ok' : 'warn', h.docker.available ? 'available' : 'not available')), el('td', { class: 'muted small' }, h.docker.detail)),
+              el('tr', {}, el('td', {}, 'LaTeX (pdflatex)'), el('td', {}, pill(h.latex ? 'ok' : 'warn', h.latex ? 'found' : 'missing')), el('td', { class: 'muted small' }, h.latex ? 'the write-up stage can compile PDFs' : 'needed for the PDF: install TeX Live or set PDFLATEX_BIN')),
+              el('tr', {}, el('td', {}, 'Project folder'), el('td', {}, pill('ok', 'OK')), el('td', { class: 'muted small mono' }, h.root)))), true),
+            card('Model servers of the active profile', endpointsTable(h.endpoints), true))),
+        el('div', { style: 'margin-top:14px' }, card('Background jobs (runs and model tests)', jobsTable(await api('/api/jobs')), true)));
     };
     every(5000, () => render().catch(() => {}));
   }
   function jobsTable(jobs) {
-    if (!jobs.length) return el('div', { class: 'empty' }, 'No jobs yet.');
-    return el('table', { class: 'tbl' }, el('thead', {}, el('tr', {}, el('th', {}, 'Job'), el('th', {}, 'Kind'), el('th', {}, 'Status'), el('th', {}, 'Profile'), el('th', {}, 'Started'), el('th', { class: 'right' }, 'Elapsed'), el('th', {}, ''))),
-      el('tbody', {}, jobs.slice(0, 30).map((j) => el('tr', {}, el('td', { class: 'mono small' }, j.id), el('td', {}, pill(j.kind === 'smoke' ? 'smoke' : 'external', j.kind)), el('td', {}, pill(j.status)), el('td', {}, j.profile || '–'), el('td', { class: 'nowrap' }, fmtTime(j.started)), el('td', { class: 'right' }, fmtDur(j.elapsed)),
+    if (!jobs.length) return el('div', { class: 'empty' }, 'Nothing has been started from the panel yet.');
+    return el('table', { class: 'tbl' }, el('thead', {}, el('tr', {}, el('th', {}, 'Job'), el('th', {}, 'Kind'), el('th', {}, 'Status'), el('th', {}, 'Profile'), el('th', {}, 'Started'), el('th', { class: 'right' }, 'Duration'), el('th', {}, ''))),
+      el('tbody', {}, jobs.slice(0, 30).map((j) => el('tr', {}, el('td', { class: 'mono small' }, j.id), el('td', {}, pill(j.kind === 'smoke' ? 'smoke' : 'external', j.kind === 'smoke' ? 'model test' : 'research run')), el('td', {}, pill(j.status)), el('td', {}, j.profile || '–'), el('td', { class: 'nowrap' }, fmtTime(j.started)), el('td', { class: 'right' }, fmtDur(j.elapsed)),
         el('td', { class: 'right' }, j.kind === 'run' ? el('a', { href: `#/run/${j.id}` }, 'open') : j.kind === 'smoke' ? el('button', { class: 'btn sm ghost', onclick: () => smokeDialog(j.id) }, 'log') : '')))));
   }
 

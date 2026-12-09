@@ -99,8 +99,11 @@ After a pull that changed `pyproject.toml`, reinstall the extras inside the venv
 `black` for the experiment runner):
 
 ```bash
-source venv/bin/activate && pip install -e ".[tracing,experiments,search,ui]"
+source venv/bin/activate && uv pip install -e ".[tracing,experiments,search,ui]"
 ```
+
+The venv was made by `uv`, so it has no `pip` of its own: a plain `pip` is the system one and fails with "build backend
+is missing the 'build_editable' hook". If `uv` is not found, run `source ~/.local/bin/env` first.
 
 ```bash
 screen -S panel
