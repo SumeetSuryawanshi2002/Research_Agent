@@ -94,10 +94,16 @@ class LaTeXContentVerificationTool(Tool):
             with open(file_path, 'r', encoding='utf-8') as f:
                 content = f.read()
             
+            # final_paper.tex is a skeleton of \input{section} lines (LaTeXGeneratorTool "main_document"), so the
+            # sections live in other files. Counting only the main file reported "0 chars, add missing abstract"
+            # forever (sixth run: 90 writeup steps chasing it). Inline the inputs first, relative to the main file.
+            expanded, missing_inputs = self._expand_inputs(content, os.path.dirname(file_path))
+
             # Perform verification checks
             file_checks = self._check_required_files()
-            section_analysis = self._analyze_sections(content)
-            content_quality = self._assess_content_quality(content, section_analysis)
+            section_analysis = self._analyze_sections(expanded)
+            section_analysis["input_files_missing"] = missing_inputs
+            content_quality = self._assess_content_quality(expanded, section_analysis)
             overall_assessment = self._overall_assessment(file_checks, section_analysis, content_quality)
             
             result = {
@@ -163,6 +169,34 @@ class LaTeXContentVerificationTool(Tool):
         
         return checks
     
+    _INPUT_RE = re.compile(r'\\(?:input|include)\{([^}]+)\}')
+
+    def _expand_inputs(self, content: str, base_dir: str, depth: int = 0) -> tuple:
+        """Replace \\input{x}/\\include{x} with the file's text (recursively, 3 levels). Returns (text, missing)."""
+        missing = []
+        if depth > 3:
+            return content, missing
+
+        def _sub(match):
+            name = match.group(1).strip()
+            if not name.endswith('.tex'):
+                name += '.tex'
+            path = name if os.path.isabs(name) else os.path.join(base_dir, name)
+            if not os.path.exists(path):
+                missing.append(name)
+                return match.group(0)
+            try:
+                with open(path, 'r', encoding='utf-8') as f:
+                    inner = f.read()
+            except Exception:
+                missing.append(name)
+                return match.group(0)
+            inner, inner_missing = self._expand_inputs(inner, os.path.dirname(path), depth + 1)
+            missing.extend(inner_missing)
+            return "\n" + inner + "\n"
+
+        return self._INPUT_RE.sub(_sub, content), missing
+
     def _analyze_sections(self, content: str) -> Dict[str, Any]:
         """Analyze section content and character counts."""
         sections = {}
@@ -490,6 +524,10 @@ class LaTeXContentVerificationTool(Tool):
         # Content recommendations
         if not section_analysis["meets_length_requirement"]:
             recommendations.append(f"Expand content - current: {section_analysis['total_content_chars']} chars, need: >15,000 chars")
+        if section_analysis.get("input_files_missing"):
+            recommendations.append("Referenced but missing section files (\\input): "
+                                   + ", ".join(section_analysis["input_files_missing"])
+                                   + " - generate them in the SAME directory as final_paper.tex")
         
         # Section-specific recommendations
         for section, data in section_analysis.items():

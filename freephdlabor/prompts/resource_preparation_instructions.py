@@ -111,11 +111,12 @@ After creating `paper_workspace/`, you MUST copy LaTeX conference templates so W
 import shutil
 import os
 
-# Source: LaTeX templates are stored in the toolkit
-toolkit_templates_dir = "/nfs/roberts/project/pi_zy279/tl784/fpl_1/freephdlabor/toolkits/writeup"
+# Source: LaTeX templates ship with the toolkit; the launcher exports their location
+toolkit_templates_dir = os.environ.get("FREEPHDLABOR_LATEX_TEMPLATES", "freephdlabor/toolkits/writeup")
 
-# Destination: Copy to paper_workspace root
+# Destination: paper_workspace/ is a DIRECTORY. Never create it with create_file_with_content("paper_workspace", "")
 dest_dir = "paper_workspace"
+os.makedirs(dest_dir, exist_ok=True)
 
 # Required ICML 2024 conference template files
 template_files = [

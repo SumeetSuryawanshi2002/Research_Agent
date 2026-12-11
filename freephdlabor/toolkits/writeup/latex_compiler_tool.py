@@ -108,6 +108,14 @@ class LaTeXCompilerTool(Tool):
                 fixes_applied.extend(clean_log)
                 compilation_log.append(f"Applied cleaning fixes: {', '.join(clean_log)}")
 
+            # Unicode letters (alpha, beta, en dash, curly quotes...) that pdflatex cannot typeset, and
+            # \includegraphics of files that do not exist. Sixth run: 40 compile->fix->compile steps because the
+            # agent replaced the text "\u03b1" instead of the character. Fixed here, across main + \input files.
+            unicode_fixed, unicode_log = self._fix_unicode_and_missing_graphics(latex_file_path)
+            if unicode_fixed:
+                fixes_applied.extend(unicode_log)
+                compilation_log.append(f"Applied text fixes: {', '.join(unicode_log)}")
+
             # Automated citation resolution before compilation
             citation_resolved, citation_log = self._resolve_citations_automatically(latex_file_path)
             if citation_resolved:
@@ -856,6 +864,65 @@ class LaTeXCompilerTool(Tool):
         except Exception as e:
             return False, [f"cleaning error: {str(e)}"]
     
+    # Characters pdflatex (T1/OT1 fonts, inputenc utf8) rejects with "Unicode character ... not set up for use".
+    # Math symbols are wrapped in \ensuremath so they work in text and in math mode.
+    UNICODE_REPLACEMENTS = {
+        **{chr(0x3B1 + i): "\\ensuremath{\\%s}" % n for i, n in enumerate(
+            ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda",
+             "mu", "nu", "xi", "o", "pi", "rho", "varsigma", "sigma", "tau", "upsilon", "phi", "chi", "psi",
+             "omega"]) if n != "o"},
+        "Γ": "\\ensuremath{\\Gamma}", "Δ": "\\ensuremath{\\Delta}", "Θ": "\\ensuremath{\\Theta}",
+        "Λ": "\\ensuremath{\\Lambda}", "Σ": "\\ensuremath{\\Sigma}", "Φ": "\\ensuremath{\\Phi}",
+        "Ψ": "\\ensuremath{\\Psi}", "Ω": "\\ensuremath{\\Omega}", "µ": "\\ensuremath{\\mu}",
+        "–": "--", "—": "---", "‘": "`", "’": "'", "“": "``", "”": "''", "…": "\\ldots{}",
+        "×": "\\ensuremath{\\times}", "±": "\\ensuremath{\\pm}", "≤": "\\ensuremath{\\leq}",
+        "≥": "\\ensuremath{\\geq}", "≈": "\\ensuremath{\\approx}", "≠": "\\ensuremath{\\neq}",
+        "→": "\\ensuremath{\\rightarrow}", "←": "\\ensuremath{\\leftarrow}", "∞": "\\ensuremath{\\infty}",
+        "°": "\\ensuremath{^\\circ}", "·": "\\ensuremath{\\cdot}", "\u00a0": "~", "\u2009": "\\,",
+        "✓": "\\checkmark{}", "✅": "\\checkmark{}", "❌": "\\ensuremath{\\times}",
+    }
+    _GRAPHICS_RE = re.compile(r'^([^%\n]*?)(\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\})', re.MULTILINE)
+
+    def _fix_unicode_and_missing_graphics(self, latex_file_path: str) -> tuple[bool, List[str]]:
+        """Replace unsupported Unicode characters and comment out \\includegraphics of missing files."""
+        fixes: List[str] = []
+        changed = False
+        main_dir = os.path.dirname(latex_file_path)
+        for path in self._find_all_latex_files(latex_file_path):
+            if not os.path.exists(path):
+                continue
+            try:
+                with open(path, 'r', encoding='utf-8') as f:
+                    text = f.read()
+            except Exception:
+                continue
+            original = text
+            counts = {}
+            for ch, repl in self.UNICODE_REPLACEMENTS.items():
+                if ch in text:
+                    counts[ch] = text.count(ch)
+                    text = text.replace(ch, repl)
+            rel = os.path.relpath(path, main_dir)
+            if counts:
+                fixes.append(f"{rel}: replaced unicode " + ", ".join(f"{c}x{n}" for c, n in counts.items()))
+
+            def _graphic(match):
+                target = match.group(3).strip()
+                candidates = [target] + [target + ext for ext in (".png", ".pdf", ".jpg", ".jpeg", ".eps")]
+                for cand in candidates:
+                    p = cand if os.path.isabs(cand) else os.path.join(main_dir, cand)
+                    if os.path.exists(p):
+                        return match.group(0)
+                fixes.append(f"{rel}: commented out missing figure {target}")
+                return f"{match.group(1)}% MISSING FIGURE (file not found): {match.group(2)}"
+
+            text = self._GRAPHICS_RE.sub(_graphic, text)
+            if text != original:
+                with open(path, 'w', encoding='utf-8') as f:
+                    f.write(text)
+                changed = True
+        return changed, fixes
+
     def _auto_fix_common_errors(self, latex_file_path: str, errors: List[str]) -> bool:
         """Auto-fix common LaTeX compilation errors."""
         

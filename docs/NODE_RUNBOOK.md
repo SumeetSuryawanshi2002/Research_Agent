@@ -96,7 +96,7 @@ cd /data/cdac_mumbai/Sumeet/Research_Agent && git pull
 ```
 
 After a pull that changed `pyproject.toml`, reinstall the extras inside the venv (adds any new dependency, such as
-`black` for the experiment runner):
+`black`, `pypdf`, `pymupdf4llm` and `tiktoken` for the experiment runner; the sixth run died on `import pypdf`):
 
 ```bash
 source venv/bin/activate && uv pip install -e ".[tracing,experiments,search,ui]"

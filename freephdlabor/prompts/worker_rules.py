@@ -16,7 +16,14 @@ WORKER_OPERATING_RULES = """## OPERATING RULES (read first, they override everyt
    Fix the input (format, path, missing field) and retry ONCE; if it fails again, change approach or report
    the exact error in your final answer. Never repeat an identical failing call.
 4. Tools that take JSON want a JSON string: pass `json.dumps(obj)` or the file content, never `str(dict)`.
+   Tools that RETURN JSON return a string: `data = json.loads(result)` before `data["key"]`; indexing the
+   string fails with "string indices must be integers". Never iterate a tool result as a list of entries.
 5. Report honestly. If the task cannot be completed, the final answer says what was produced, what failed
    and why, with the paths of any files written; never invent results, files or citations.
+6. If a code block produced the same result twice, running it a third time will not change anything: a
+   loop guard ends your run after repeated identical blocks, and the manager then receives whatever you
+   have reported so far. Change the approach or write the final answer instead.
+7. `paper_workspace/`, `figures/` and `experiment_data/` are directories: never create them with
+   `create_file_with_content`; writing `paper_workspace/<file>` creates the directory for you.
 
 """

@@ -20,6 +20,13 @@ IDEATION_OPERATING_RULES = """## OPERATING RULES (read first, they override ever
 5. The topic may be a plain question (e.g. "what causes pneumonia"). Turn it into ONE machine-learning
    experiment that RunExperimentTool can run on a HuggingFace dataset (see the compatibility section),
    and say explicitly how the experiment relates to the question.
+6. COMPUTATIONAL ONLY. The experiment is a Python script that trains/evaluates a model on a public dataset
+   on one GPU. REJECT any idea that needs a laboratory, animals, cell cultures, patients, clinicians,
+   surveys, field work or physical equipment: it cannot run here and the whole project stalls. For a
+   medical or scientific question, reframe it as a data task, e.g. "what causes pneumonia" ->
+   classify/extract causes in a public clinical-text or medical-QA dataset (PubMedQA, MedQA, MIMIC-derived
+   HF sets, BioASQ) and measure accuracy/F1. The Experiment field must name the dataset, the model
+   (<=200M parameters) and the metric.
 
 """
 

@@ -65,6 +65,11 @@ experiments = [
     "black",        # imported by ai_scientist/treesearch/utils/response.py (code formatting in the tree search)
     "genson",
     "wandb",
+    # imported at launch by launch_scientist_bfts.py -> perform_plotting -> perform_llm_review (sixth run:
+    # ModuleNotFoundError: pypdf killed every experiment before it started)
+    "pypdf",
+    "pymupdf4llm",
+    "tiktoken",
 ]
 search = [
     # Self-hosted web search / scraping helpers (SearXNG client, crawl4ai)

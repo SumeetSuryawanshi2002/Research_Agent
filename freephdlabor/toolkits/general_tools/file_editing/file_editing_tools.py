@@ -1,5 +1,7 @@
 from smolagents.tools import Tool
+import json
 import os
+import re
 from typing import Any
 import importlib.util
 
@@ -223,17 +225,75 @@ class CreateFileWithContent(Tool):
         # Always store working_dir as absolute path to prevent any path resolution issues
         self.working_dir = os.path.abspath(working_dir)
 
+    # Names agents have used as FILES when they meant directories (sixth run: create_file_with_content("paper_workspace",
+    # "") made every later paper_workspace/... call fail with NotADirectoryError / FileExistsError).
+    DIRECTORY_NAMES = {"paper_workspace", "experiment_data", "figures", "experiment_runs", "memory_backup"}
+
     def forward(self, filename: str, content: str) -> str:
         try:
             filepath = self._safe_path(filename)
         except PermissionError as e:
             return str(e)
+        base = os.path.basename(filename.rstrip("/\\"))
+        if filename.endswith(("/", "\\")) or base in self.DIRECTORY_NAMES:
+            return (f"Error: '{filename}' is a directory name, not a file. Directories are created automatically "
+                    f"when you write a file inside them, e.g. create_file_with_content('{base}/notes.txt', ...).")
+        if os.path.isdir(filepath):
+            return f"Error: '{filename}' is an existing directory; write a file inside it instead."
+        problem = self._check_content(filename, content)
+        if problem:
+            return problem
+        content = self._unwrap_double_encoded_json(filename, content)
         # Agents write "paper_workspace/x.md" before anything made the folder; without this every such call
         # fails with FileNotFoundError and the agent retries the same block for hours.
         os.makedirs(os.path.dirname(filepath) or ".", exist_ok=True)
         with open(filepath, "w", encoding="utf-8") as file:
             file.write(content)
         return "File created successfully."
+
+    @staticmethod
+    def _check_content(filename: str, content: str):
+        """Refuse content that cannot be what the file is for; the agent gets told how to fix it."""
+        if filename.lower().endswith(".bib"):
+            # Sixth run: `entries.extend(citation_search_tool(...))` extended a list with the CHARACTERS of a JSON
+            # string, and references.bib became 16,000 one-character lines.
+            stripped = content.lstrip()
+            if stripped[:1] in ("{", "["):
+                try:
+                    json.loads(content)
+                    return ("Error: this is the tool's raw JSON, not BibTeX. Use data = json.loads(result); "
+                            "content = '\\n\\n'.join(data['bibtex_entries']).")
+                except json.JSONDecodeError:
+                    pass
+            if not re.search(r"@\w+\s*\{", content):
+                return ("Error: a .bib file must contain BibTeX entries (@article{key, ...}). citation_search_tool "
+                        "returns a JSON string: data = json.loads(result); entries = data['bibtex_entries']; "
+                        "content = '\\n\\n'.join(entries).")
+            lines = [ln for ln in content.splitlines() if ln.strip()]
+            if lines and sum(len(ln.strip()) <= 1 for ln in lines) > len(lines) // 2:
+                return ("Error: the content is one character per line (a string was iterated as a list). Join the "
+                        "BibTeX entries with '\\n\\n' instead.")
+        return None
+
+    @staticmethod
+    def _unwrap_double_encoded_json(filename: str, content: str) -> str:
+        """json.dumps(<JSON string>) writes a quoted, escaped blob; store the inner object instead."""
+        if not filename.lower().endswith(".json"):
+            return content
+        try:
+            parsed = json.loads(content)
+        except (json.JSONDecodeError, TypeError):
+            return content
+        for _ in range(2):
+            if not isinstance(parsed, str):
+                break
+            try:
+                parsed = json.loads(parsed)
+            except (json.JSONDecodeError, TypeError):
+                return content
+        if isinstance(parsed, (dict, list)) and isinstance(json.loads(content), str):
+            return json.dumps(parsed, indent=2, ensure_ascii=False)
+        return content
 
     def _safe_path(self, path: str) -> str:
         """Convert path to absolute workspace path with clear error messages for agents."""

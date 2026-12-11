@@ -86,6 +86,15 @@ class IdeaStandardizationTool(Tool):
                         raise ValueError("idea_json is neither JSON nor a Python dict literal; pass json.dumps(idea)")
             else:
                 idea_data = idea_json
+
+            # Double-encoded JSON: the ideation agent ran json.dumps() on a string that already was JSON, so the
+            # file holds "\"{\\n \\\"Name\\\": ...}\"" and json.loads() returns a str (sixth run). Unwrap up to twice.
+            for _ in range(2):
+                if isinstance(idea_data, str):
+                    try:
+                        idea_data = json.loads(idea_data)
+                    except json.JSONDecodeError:
+                        break
             
             # Validate that we have a dictionary, not a list
             if isinstance(idea_data, list):

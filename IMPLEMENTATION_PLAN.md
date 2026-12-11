@@ -465,6 +465,27 @@ Findings worth keeping
   the error now says how to fix it. Prompts: manager rules 7-8 (never re-run a failed block, three failures -> honest
   final answer, never replace a specialist's output with own files); shared WORKER_OPERATING_RULES prepended to all
   five workers (one dependent tool call per block, no final_answer next to a tool, errors are not data, JSON strings).
+- Sixth run (2026-12-09, "what causes pneumonia", 142 writeup steps, no final answer): the pipeline ran ideation ->
+  experimentation -> resource prep -> writeup with NO results. Ideation proposed a mouse infection study (not runnable);
+  the runner died on `import pypdf` anyway; the manager still went on to resource prep and writeup. Writeup then looped:
+  25 steps indexing a JSON *string* (`result["content_quality"]`, same TypeError each time), 40 steps of compile ->
+  "fix" -> compile replacing the text `\u03b1` instead of the character α, and the verifier reporting "0 chars, add
+  missing abstract" because final_paper.tex is a skeleton of `\input{}` lines. Fixes, tests in
+  `tests/test_sixth_run_fixes.py`: (1) `agents/loop_guard.py`, a step callback on every agent: same block failing 3x in
+  a row, or the same block 4x in 10 steps, ends the run through smolagents' max-steps path so the worker still writes a
+  final answer and the manager gets an honest report; known dead-end errors get a one-line hint on first occurrence.
+  (2) LaTeXContentVerificationTool inlines `\input`/`\include` files (relative to the main file) before measuring and
+  lists missing section files. (3) LaTeXCompilerTool replaces unsupported Unicode (Greek letters, dashes, curly quotes,
+  math symbols) with LaTeX macros and comments out `\includegraphics` of files that do not exist, across all input
+  files, before compiling. (4) IdeaStandardizationTool and `create_file_with_content` unwrap double-encoded JSON
+  (ideation ran json.dumps on a JSON string, so working_idea.json held a quoted blob). (5) `create_file_with_content`
+  refuses directory names (`paper_workspace` had been created as an empty FILE: NotADirectoryError thereafter) and .bib
+  content that is raw JSON or one character per line (references.bib had 16,000 one-char lines). (6) `experiments`
+  extra adds pypdf, pymupdf4llm, tiktoken. (7) Prompts: ideation rule 6 COMPUTATIONAL ONLY (reframe medical questions
+  as public-dataset tasks; reject labs/animals/patients); manager rule 9 NO PAPER WITHOUT RESULTS (infeasible
+  experiment -> one more ideation with constraints, else honest final answer); worker rules 6-7 (loop guard, tool
+  results are JSON strings, directories are not files); resource prep template path comes from
+  `FREEPHDLABOR_LATEX_TEMPLATES` (exported by the launcher) instead of the upstream authors' cluster path.
  (PDF download, LaTeX, idea, experiment results, reviews) that ignores
   downloaded literature; the Files tab accepts `?open=<path>`.
 

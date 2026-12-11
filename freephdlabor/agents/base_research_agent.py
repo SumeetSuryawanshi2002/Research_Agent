@@ -14,6 +14,7 @@ from ..interpreters import WorkspacePythonExecutor
 from ..logging.llm_logger import create_agent_logging_model
 from ..prompts.research_planning_templates import get_research_planning_templates
 from .context_compaction import ContextMonitoringCallback
+from .loop_guard import LoopGuardCallback
 
 
 class BaseResearchAgent(CodeAgent):
@@ -77,6 +78,12 @@ class BaseResearchAgent(CodeAgent):
             # Add to existing callbacks or create new list
             step_callbacks = kwargs.get('step_callbacks', [])
             step_callbacks.append(context_callback)
+            kwargs['step_callbacks'] = step_callbacks
+
+        # Loop guard: ends a run that repeats the same failing/identical code block (see loop_guard.py)
+        if kwargs.pop('enable_loop_guard', True):
+            step_callbacks = kwargs.get('step_callbacks', [])
+            step_callbacks.append(LoopGuardCallback())
             kwargs['step_callbacks'] = step_callbacks
 
         # Handle planning templates setup if planning is enabled

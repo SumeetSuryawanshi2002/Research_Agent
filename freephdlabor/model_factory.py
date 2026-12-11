@@ -399,6 +399,9 @@ def apply_profile_env(cfg: Dict[str, Any]) -> Dict[str, str]:
         raise ValueError("executor must be 'local' or 'docker'")
     env["FREEPHDLABOR_EXECUTOR"] = executor
     env["FREEPHDLABOR_OPEN_ONLY"] = "1" if bool(cfg.get("open_only", True)) else "0"
+    # ICML .sty/.bst files the resource-preparation agent copies into paper_workspace (the prompt used to hard-code
+    # the upstream authors' cluster path)
+    env["FREEPHDLABOR_LATEX_TEMPLATES"] = os.path.join(os.path.dirname(os.path.abspath(__file__)), "toolkits", "writeup")
     for k, v in env.items():
         os.environ[k] = v
     return env
