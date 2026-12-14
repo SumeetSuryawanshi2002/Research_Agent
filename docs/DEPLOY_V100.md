@@ -135,8 +135,9 @@ agents fall back to the arXiv / Semantic Scholar tools.
 1. **A search backend: self-hosted SearXNG** (no API key). With Docker:
    `docker compose -f docker/compose.v100.yaml --profile obs up -d searxng` (port 8080). Without Docker,
    SearXNG installs from source into its own venv: clone `https://github.com/searxng/searxng`,
-   `pip install -e .`, copy `searx/settings.yml` to `~/searxng-settings.yml`, set a `server.secret_key`,
-   add `json` under `search.formats`, then run `SEARXNG_SETTINGS_PATH=~/searxng-settings.yml python -m searx.webapp`
+   `pip install -e .`, create `/data/cdac_mumbai/Sumeet/searxng-settings.yml` with `use_default_settings: true`, a `server.secret_key`,
+   add `json` under `search.formats`, then run `SEARXNG_SETTINGS_PATH=/data/cdac_mumbai/Sumeet/searxng-settings.yml SEARXNG_DEBUG=1 python -m searx.webapp`
+   (full file contents and commands in `docs/NODE_RUNBOOK.md`, section 2)
    (listens on 127.0.0.1:8888) inside a `screen`. Check: `curl "http://127.0.0.1:8888/search?q=test&format=json"`.
 2. **The scraper**: `pip install -e ".[search]"` then `crawl4ai-setup` (downloads Playwright Chromium into
    `~/.cache/ms-playwright`; system libraries via `sudo playwright install-deps chromium` if `crawl4ai-doctor` complains).

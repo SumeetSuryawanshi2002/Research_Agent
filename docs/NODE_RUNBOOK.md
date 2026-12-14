@@ -64,6 +64,28 @@ OLLAMA_HOST=127.0.0.1:11435 ollama run qwen3:32b ""
 
 ## 2. SearXNG (port 8888)
 
+SearXNG reads its settings from the file named by `SEARXNG_SETTINGS_PATH`. It refuses to start (`EnvironmentError:
+... not exists!`) if that file is missing, so create it once under `/data` before the first start.
+
+Create the settings file (one-time; skip if `/data/cdac_mumbai/Sumeet/searxng-settings.yml` already exists):
+
+```bash
+cat > /data/cdac_mumbai/Sumeet/searxng-settings.yml <<EOF
+use_default_settings: true
+server:
+  secret_key: "$(openssl rand -hex 32)"
+  bind_address: "127.0.0.1"
+  port: 8888
+  limiter: false
+search:
+  formats:
+    - html
+    - json
+EOF
+```
+
+Then start the service:
+
 ```bash
 screen -S searxng
 ```
@@ -73,15 +95,15 @@ Inside the screen:
 ```bash
 cd /data/cdac_mumbai/Sumeet/searxng
 source venv/bin/activate
-SEARXNG_SETTINGS_PATH=~/searxng-settings.yml SEARXNG_DEBUG=1 python -m searx.webapp
+SEARXNG_SETTINGS_PATH=/data/cdac_mumbai/Sumeet/searxng-settings.yml SEARXNG_DEBUG=1 python -m searx.webapp
 ```
 
 Wait for the "Running on http://127.0.0.1:8888" line, then Ctrl+A, D.
 
-`SEARXNG_DEBUG=1` is required: without it the built-in server exits immediately. If the settings file was moved
-along with the SearXNG checkout, point `SEARXNG_SETTINGS_PATH` at its new location. The settings file must list
-`json` under `search:` → `formats:` (next to `html`); otherwise every agent query gets **HTTP 403** and the run has
-no web search.
+`SEARXNG_DEBUG=1` is required: without it the built-in server exits immediately. `use_default_settings: true`
+pulls everything else from the checkout's own `searx/settings.yml`, so the file above is the whole configuration.
+The settings file must list `json` under `search:` -> `formats:` (next to `html`); otherwise every agent query gets
+**HTTP 403** and the run has no web search.
 
 Check:
 
