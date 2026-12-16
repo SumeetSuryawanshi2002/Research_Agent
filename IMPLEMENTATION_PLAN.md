@@ -544,3 +544,7 @@ Fixes
    non-zero exit returns the last error line, the stderr tail and a "do not re-run" recommendation.
 Also seen: ideation spent 42 min in one VLM PDF-analysis step (9 questions on one paper); the experimentation agent
 chained standardise + run + list + run again + a test script in one code block despite rule 6.
+3. `log_summarization.py` built its LLM client at import time with a `gpt-4o` fallback, so importing the runner
+   without the profile's env vars demanded `OPENAI_API_KEY` (seen in the post-fix import check on the node). The
+   client is now created on first use from `RUN_EXPERIMENT_REPORT_MODEL`, with a clear error and no proprietary
+   fallback.

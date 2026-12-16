@@ -244,3 +244,11 @@ def test_run_experiment_tool_reports_runner_crash_with_stderr_tail(tmp_path, mon
     assert out["status"] == "failure" and out["error"].startswith("ImportError: cannot import name 'GenerateIdeaTool'")
     assert "exited with code 1" in out["summary"] and "GenerateIdeaTool" in out["summary"]
     assert any("Traceback" in ln for ln in out["stderr_tail"]) and "Do not re-run" in out["recommendation"]
+
+
+def test_log_summarization_builds_its_client_lazily():
+    """Importing the runner must not need an API key: the report client is created on first use from the profile."""
+    src = _runner_source("log_summarization.py")
+    assert "client, model = create_client(model)" not in src and "gpt-4o-2024-08-06" not in src
+    assert "def report_client()" in src and "client, model = report_client()" in src
+    assert "RUN_EXPERIMENT_REPORT_MODEL" in src and "no proprietary model fallback" in src

@@ -10,8 +10,26 @@ parent_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..",
 sys.path.insert(0, parent_dir)
 from ai_scientist.llm import get_response_from_llm, extract_json_between_markers, create_client
 
-model = os.environ.get("RUN_EXPERIMENT_REPORT_MODEL", "gpt-4o-2024-08-06")
-client, model = create_client(model)
+_report_client_cache = None
+
+
+def report_client():
+    """(client, model) for the report summariser, created on first use.
+
+    Upstream built the client at import time with a gpt-4o fallback, so merely importing this module (every
+    runner launch, every import check) needed OPENAI_API_KEY. Open-source-only fork: the model comes from the
+    profile via RUN_EXPERIMENT_REPORT_MODEL (exported by apply_profile_env); no proprietary fallback.
+    """
+    global _report_client_cache
+    if _report_client_cache is None:
+        name = os.environ.get("RUN_EXPERIMENT_REPORT_MODEL") or os.environ.get("RUN_EXPERIMENT_FEEDBACK_MODEL")
+        if not name:
+            raise RuntimeError(
+                "RUN_EXPERIMENT_REPORT_MODEL is not set. Launch the experiment runner through RunExperimentTool "
+                "(or export the profile with apply_profile_env); this fork has no proprietary model fallback."
+            )
+        _report_client_cache = create_client(name)
+    return _report_client_cache
 
 report_summarizer_sys_msg = """You are an expert machine learning researcher.
 You are given multiple experiment logs, each representing a node in a stage of exploring scientific ideas and implementations.
@@ -336,6 +354,7 @@ def overall_summarize(journals):
             ]
             return [get_node_log(n) for n in good_leaf_nodes]
         elif idx == 0:
+            client, model = report_client()
             summary_json = get_stage_summary(journal, stage_name, model, client)
             return summary_json
 
