@@ -48,6 +48,7 @@ tracing = [
 experiments = [
     # Heavy ML stack used by the vendored AI-Scientist-v2 experiment runner.
     "torch>=2.4",   # V100: install torch==2.14.* from the cu126 index first (docs/DEPLOY_V100.md)
+    "torchvision",  # CIFAR/MNIST loaders and small CNN backbones; the seventh run died on `import torchvision`
     "transformers>=4.44",
     "datasets>=2.20",
     "numpy",

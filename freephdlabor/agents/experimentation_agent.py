@@ -10,6 +10,7 @@ from .base_research_agent import BaseResearchAgent
 
 from ..toolkits.run_experiment_tool import RunExperimentTool
 from ..toolkits.idea_standardization_tool import IdeaStandardizationTool
+from ..toolkits.install_package_tool import InstallPackageTool
 from ..toolkits.general_tools.file_editing.file_editing_tools import (
     SeeFile, CreateFileWithContent, ModifyFile, ListDir, SearchKeyword, DeleteFileOrFolder
 )
@@ -59,6 +60,7 @@ class ExperimentationAgent(BaseResearchAgent):
         tools = [
             IdeaStandardizationTool(model=raw_model),  # Standardize research ideas before experiments (use raw model)
             RunExperimentTool(workspace_dir=workspace_dir),  # Primary tool for experiment execution
+            InstallPackageTool(workspace_dir=workspace_dir),  # Allow-listed package installs when preflight/runner report a missing module
         ]
         
         # Add file editing tools if workspace_dir is provided

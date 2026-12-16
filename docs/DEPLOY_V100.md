@@ -68,7 +68,7 @@ python -c "import sys; print(sys.version); assert sys.version_info.releaselevel 
 # (b) uv (open-source, MIT/Apache) downloads a private Python 3.12, no sudo needed
 curl -LsSf https://astral.sh/uv/install.sh | sh && source ~/.local/bin/env
 cd ~/Research_Agent && uv venv --python 3.12 venv && source venv/bin/activate
-uv pip install "torch==2.14.*" --index-url https://download.pytorch.org/whl/cu126   # V100: before anything else
+uv pip install "torch==2.14.*" torchvision --index-url https://download.pytorch.org/whl/cu126   # V100: before anything else
 uv pip install -e ".[tracing,experiments,search,ui]" && crawl4ai-setup
 
 # (c) system Python (Ubuntu 22.04 ships 3.10): the venv package must match the system version
@@ -154,7 +154,7 @@ git clone <your fork> Research_Agent && cd Research_Agent
 source .venv/bin/activate        # created in section 1 (uv or python3 -m venv)
 # V100 = Volta (sm_70): the last PyTorch with Volta kernels is 2.14 on the CUDA 12.6 index. Do this BEFORE
 # the project install, otherwise pip resolves torch 2.15+cu132 from PyPI, which cannot run on these cards.
-pip install "torch==2.14.*" --index-url https://download.pytorch.org/whl/cu126
+pip install "torch==2.14.*" torchvision --index-url https://download.pytorch.org/whl/cu126
 pip install -e ".[tracing,experiments]"
 python scripts/smoke_cuda.py          # matmul on every visible GPU + transformers import in the agent interpreter
 cp .env.example .env            # set OLLAMA_HOST_URL / VLLM_MAIN_URL if the servers are on another host

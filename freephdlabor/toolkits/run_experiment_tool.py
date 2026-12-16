@@ -227,6 +227,30 @@ class RunExperimentTool(Tool):
             idea_name = idea_data.get("Name", idea_data.get("Title", "unknown_idea"))
             idea_name = idea_name.replace(" ", "_").replace("/", "_")[:50]  # Sanitize
 
+            # Preflight: refuse to start a multi-hour tree search on an interpreter that lacks a package the
+            # idea depends on (seventh V100 run: 1.5 h of ModuleNotFoundError: torchvision).
+            if os.environ.get("FREEPHDLABOR_SKIP_PREFLIGHT", "0") != "1":
+                from .experiment_env import preflight
+                check = preflight(json.dumps(idea_data))
+                if not check["ok"]:
+                    missing = list(check["missing_required"]) + list(check["missing_mentioned"])
+                    return json.dumps({
+                        "status": "preflight_failed",
+                        "summary": (
+                            f"Not launching the experiment: the experiment interpreter ({check['python']}) is missing "
+                            f"{', '.join(missing)}. Nothing was run."
+                        ),
+                        "missing_packages": missing,
+                        "missing_required": check["missing_required"],
+                        "missing_mentioned_in_idea": check["missing_mentioned"],
+                        "how_to_fix": (
+                            "Call install_package(package=<name>) once per missing package (it only installs allow-listed "
+                            "packages from the profile), then call RunExperimentTool again ONCE. If install_package refuses, "
+                            "report the missing packages in your final answer; do not try to install via code."
+                        ),
+                        "results_directory": run_dir,
+                    })
+
             # Check if we're in POC mode and use simplified config
             is_poc = os.environ.get('POC_MODE', 'false').lower() == 'true'
             if is_poc:
@@ -286,6 +310,9 @@ class RunExperimentTool(Tool):
             
             # Pass environment variables to subprocess
             env = os.environ.copy()
+            # The tree search writes here when every attempt dies on the same missing module, then stops.
+            env_failure_file = os.path.join(run_dir, "environment_failure.json")
+            env["FREEPHDLABOR_ENV_FAILURE_FILE"] = env_failure_file
             
             # Create log directory in workspace if available
             log_dir = None
@@ -321,6 +348,12 @@ class RunExperimentTool(Tool):
                 check=False,
                 env=env
             )
+
+            if os.path.exists(env_failure_file):
+                with open(env_failure_file, "r", encoding="utf-8") as f:
+                    failure = json.load(f)
+                failure.update({"results_directory": run_dir, "log_directory": log_dir})
+                return json.dumps(failure)
 
             if process.returncode != 0:
                 return json.dumps({

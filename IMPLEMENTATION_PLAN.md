@@ -502,3 +502,28 @@ GPU/host telemetry. Launcher gained `--workspace`; `WorkspacePythonExecutor` dro
 Next (Phase 1 remainder)
 - Wrap `RunExperimentTool`'s subprocess in a GPU container (`toolkits/sandbox/docker_runner.py`).
 - First real run on the V100 server with `v100-ollama`, then egress audit.
+
+### Seventh run (2026-12-16, task "label smoothing on CIFAR-10", stalled 1.5 h in the experiment runner)
+
+Cause: every AI-Scientist-v2 draft imported `torchvision`, which was not in the node venv. The runner's
+"Installed Packages" prompt (inherited from AIDE) was a fixed list that named torchvision and said "all packages are
+already installed!", the tree search treated the `ModuleNotFoundError` as a code bug and re-drafted ten times
+(10 to 20 min per step at 5 tok/s), and the experimentation agent's interpreter blocks subprocess/os.system, so no
+agent could have installed anything even if it had understood the error.
+
+Fixes
+1. **Truthful environment manifest** (`freephdlabor/toolkits/experiment_env.py`, runner shim
+   `ai_scientist/treesearch/env_manifest.py`): the prompt now lists what the interpreter really has and what is
+   missing, and tells the model it cannot install packages.
+2. **Preflight in `RunExperimentTool`**: packages the idea names (torchvision, timm, transformers, ...) plus
+   torch/numpy/matplotlib are import-checked before launch; missing -> `status: preflight_failed` in seconds.
+   `FREEPHDLABOR_SKIP_PREFLIGHT=1` bypasses it.
+3. **Environment-error classification in the tree search**: when >= 2 nodes failed on the same missing module and
+   none succeeded, the step writes `environment_failure.json` (path from `FREEPHDLABOR_ENV_FAILURE_FILE`) and raises
+   `EnvironmentFailure`; the runner exits cleanly and the tool returns `status: environment_failure`.
+4. **`install_package` tool** for the experimentation agent: allow-list from the profile's
+   `experiment_env.installable_packages`, torch-family packages from `experiment_env.torch_index_url` with torch pinned
+   to the installed version, `uv pip` when available, logged to `experimentation_agent/package_installs.jsonl`,
+   refuses everything else. Prompt rule: install once per missing package, re-run once, otherwise report.
+5. `torchvision` added to the `experiments` extra and to the V100 install lines.
+Tests: `tests/test_seventh_run_fixes.py`.

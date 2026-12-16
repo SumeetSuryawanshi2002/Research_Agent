@@ -42,3 +42,12 @@ run_experiment_tool:
   feedback_model: Qwen/Qwen3-32B-GPTQ-Int4
   vlm_model: Qwen/Qwen2.5-VL-7B-Instruct
   report_model: Qwen/Qwen3-32B-GPTQ-Int4
+
+# Runtime installs the experimentation agent may perform through install_package (InstallPackageTool).
+# Enforced outside the model: only these names, torch-family packages from torch_index_url with torch pinned to the
+# installed version, every install logged to <workspace>/experimentation_agent/package_installs.jsonl.
+# Empty list = installs disabled; the agent then reports the missing package instead.
+experiment_env:
+  installable_packages: [torchvision, torchaudio, timm, datasets, transformers, accelerate, peft, scikit-learn,
+                         xgboost, lightgbm, albumentations, statsmodels, seaborn, einops, opencv-python-headless]
+  torch_index_url: https://download.pytorch.org/whl/cu126   # V100 (sm70): the last torch build with Volta kernels

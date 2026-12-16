@@ -13,6 +13,7 @@ from .utils import data_preview
 from .utils.config import Config
 from .utils.metric import MetricValue, WorstMetricValue
 from .utils.response import extract_code, extract_text_up_to_code, wrap_code
+from .env_manifest import stop_on_environment_failure
 import copy
 import pickle
 from dataclasses import asdict
@@ -272,27 +273,12 @@ class MinimalAgent:
 
     @property
     def _prompt_environment(self):
-        pkgs = [
-            "numpy",
-            "pandas",
-            "scikit-learn",
-            "statsmodels",
-            "xgboost",
-            "lightGBM",
-            "torch",
-            "torchvision",
-            "torch-geometric",
-            "bayesian-optimization",
-            "timm",
-            "albumentations",
-        ]
-        random.shuffle(pkgs)
-        pkg_str = ", ".join([f"`{p}`" for p in pkgs])
+        # Generated from the interpreter that will run the code. The upstream version was a fixed list ending in
+        # "all packages are already installed!", which sent every draft of the seventh V100 run into
+        # `import torchvision` on a venv that did not have it.
+        from .env_manifest import environment_prompt
 
-        env_prompt = {
-            "Installed Packages": f"Your solution can use any relevant machine learning packages such as: {pkg_str}. Feel free to use any other packages too (all packages are already installed!). For neural networks we suggest using PyTorch rather than TensorFlow."
-        }
-        return env_prompt
+        return environment_prompt()
 
     @property
     def _prompt_impl_guideline(self):
@@ -2179,6 +2165,9 @@ class ParallelAgent:
                 ):
                     self.gpu_manager.release_gpu(process_id)
                     logger.info(f"Released GPU for process {process_id}")
+
+        # Not a code bug when every node died on the same missing import: stop instead of re-drafting.
+        stop_on_environment_failure(self.journal.nodes)
 
     def _update_hyperparam_tuning_state(self, result_node: Node):
         """Update hyperparam tuning tracking state based on execution results."""

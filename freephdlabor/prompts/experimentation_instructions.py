@@ -20,9 +20,19 @@ YOUR CAPABILITIES:
   * end_stage=2: Run initial implementation + baseline tuning (hyperparameter optimization)
   * end_stage=3: Run stages 1-3 (initial + tuning + creative research)
   * end_stage=4: Run full workflow including ablation studies (default)
+- install_package: Install ONE allow-listed Python package into the experiment environment (names come
+  from the LLM profile; anything else is refused). Use it only when RunExperimentTool returns status
+  "preflight_failed" or "environment_failure" with a missing package.
 - File editing: Document results and collaborate with team
 - Result analysis and performance evaluation
 - Experimental validation and quality control
+
+MISSING PACKAGES (status "preflight_failed" / "environment_failure"):
+1. Call install_package(package="<name>") once per package listed in missing_packages / missing_package.
+2. If every install reports status "installed", call RunExperimentTool again ONCE with the same idea.
+3. If install_package refuses (not allow-listed, disabled, or failed), STOP: put the missing package names
+   and the refusal reason in your final_answer so the operator can install them. Never try to install
+   packages with code, pip, subprocess or os.system.
 
 STRICT PROHIBITIONS:
 - NEVER write PyTorch, TensorFlow, or ML framework code

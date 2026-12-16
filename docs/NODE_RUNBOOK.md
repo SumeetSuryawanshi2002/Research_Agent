@@ -118,7 +118,9 @@ cd /data/cdac_mumbai/Sumeet/Research_Agent && git pull
 ```
 
 After a pull that changed `pyproject.toml`, reinstall the extras inside the venv (adds any new dependency, such as
-`black`, `pypdf`, `pymupdf4llm` and `tiktoken` for the experiment runner; the sixth run died on `import pypdf`):
+`black`, `pypdf`, `pymupdf4llm`, `tiktoken` and `torchvision` for the experiment runner; the sixth run died on
+`import pypdf`, the seventh on `import torchvision`. Install torchvision from the cu126 index next to torch, as in
+`docs/DEPLOY_V100.md`, never from plain PyPI):
 
 ```bash
 source venv/bin/activate && uv pip install -e ".[tracing,experiments,search,ui]"

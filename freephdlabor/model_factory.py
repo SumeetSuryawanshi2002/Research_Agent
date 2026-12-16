@@ -402,6 +402,13 @@ def apply_profile_env(cfg: Dict[str, Any]) -> Dict[str, str]:
     # ICML .sty/.bst files the resource-preparation agent copies into paper_workspace (the prompt used to hard-code
     # the upstream authors' cluster path)
     env["FREEPHDLABOR_LATEX_TEMPLATES"] = os.path.join(os.path.dirname(os.path.abspath(__file__)), "toolkits", "writeup")
+    # Allow-listed runtime installs for the experiment environment (InstallPackageTool). Empty = installs disabled.
+    exp_env = cfg.get("experiment_env") or {}
+    installable = exp_env.get("installable_packages") or []
+    if not isinstance(installable, (list, tuple)):
+        raise ValueError("experiment_env.installable_packages must be a list of package names")
+    env["FREEPHDLABOR_INSTALLABLE_PACKAGES"] = ",".join(str(p).strip() for p in installable if str(p).strip())
+    env["FREEPHDLABOR_TORCH_INDEX_URL"] = str(exp_env.get("torch_index_url") or "")
     for k, v in env.items():
         os.environ[k] = v
     return env

@@ -23,6 +23,7 @@ from rich.status import Status
 from rich.tree import Tree
 from .utils.config import load_task_desc, prep_agent_workspace, save_run, load_cfg
 from .agent_manager import AgentManager
+from .env_manifest import EnvironmentFailure
 from pathlib import Path
 from .agent_manager import Stage
 from .log_summarization import overall_summarize
@@ -197,7 +198,13 @@ def perform_experiments_bfts(config_path: str, debug: bool = False):
         screen=True,
     )
 
-    manager.run(exec_callback=create_exec_callback(status), step_callback=step_callback)
+    try:
+        manager.run(exec_callback=create_exec_callback(status), step_callback=step_callback)
+    except EnvironmentFailure as exc:
+        # The failure file (FREEPHDLABOR_ENV_FAILURE_FILE) already carries the details for RunExperimentTool.
+        logger.error(f"Experiment stopped: {exc}")
+        print(f"[red]Experiment stopped: {exc}[/red]", flush=True)
+        return
 
     manager_pickle_path = cfg.log_dir / "manager.pkl"
     try:

@@ -36,3 +36,8 @@ run_experiment_tool:
   feedback_model: qwen3:4b-instruct
   vlm_model: qwen2.5vl:3b
   report_model: qwen3:4b-instruct
+
+# Runtime installs through install_package (see v100-ollama.yaml). CPU laptop: plain PyPI, no CUDA index.
+experiment_env:
+  installable_packages: [torchvision, timm, datasets, transformers, scikit-learn, seaborn, einops]
+  torch_index_url: ""
