@@ -527,3 +527,20 @@ Fixes
    refuses everything else. Prompt rule: install once per missing package, re-run once, otherwise report.
 5. `torchvision` added to the `experiments` extra and to the V100 install lines.
 Tests: `tests/test_seventh_run_fixes.py`.
+
+### Eighth run (2026-12-16 14:05, same CIFAR-10 task, ended honestly after 4 failed launches)
+
+Cause: my seventh-run shim imported `freephdlabor.toolkits.experiment_env` through the package, and
+`freephdlabor/toolkits/__init__.py` imports the whole agent tree, which is circular inside the runner subprocess
+(`cannot import name 'GenerateIdeaTool' from partially initialized module`). The local test had already imported
+the package, so it passed. The tool's failure JSON only said "check terminal output above", which the agent cannot
+read, so it relaunched three more times before the manager gave up (correctly, under rule 9).
+
+Fixes
+1. `env_manifest.py` loads `experiment_env.py` by file path (`importlib.util.spec_from_file_location`); nothing from
+   the `freephdlabor` package is imported in the runner. A test imports the shim in a fresh `python -I` interpreter
+   from outside the repo and asserts `freephdlabor` and `smolagents` are absent from `sys.modules`.
+2. `RunExperimentTool` runs the launcher with `Popen`, tees stderr to the console and keeps the last 200 lines; a
+   non-zero exit returns the last error line, the stderr tail and a "do not re-run" recommendation.
+Also seen: ideation spent 42 min in one VLM PDF-analysis step (9 questions on one paper); the experimentation agent
+chained standardise + run + list + run again + a test script in one code block despite rule 6.

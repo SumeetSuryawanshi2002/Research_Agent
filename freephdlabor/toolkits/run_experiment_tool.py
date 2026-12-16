@@ -117,6 +117,36 @@ class RunExperimentTool(Tool):
         # Strategy 4: Fall back to system python
         return "python"
 
+    @staticmethod
+    def _run_streaming(cmd, cwd, env, keep_lines: int = 200):
+        """Run the runner, streaming its output to the console while keeping the stderr tail.
+
+        The eighth V100 run crashed on import four times and the agent only ever saw "check terminal output
+        above", which it cannot read. The tail goes into the failure JSON so the agent and manager see the cause.
+        """
+        import collections
+        import sys as _sys
+        import threading
+
+        tail = collections.deque(maxlen=keep_lines)
+        proc = subprocess.Popen(cmd, cwd=cwd, env=env, text=True, stderr=subprocess.PIPE,
+                                encoding="utf-8", errors="replace")
+
+        def _pump():
+            for line in proc.stderr:
+                tail.append(line.rstrip("\n"))
+                try:
+                    _sys.stderr.write(line)
+                    _sys.stderr.flush()
+                except (OSError, ValueError):
+                    pass
+
+        pump = threading.Thread(target=_pump, daemon=True)
+        pump.start()
+        proc.wait()
+        pump.join(timeout=5)
+        return proc.returncode, list(tail)
+
     def forward(self, idea_json: str, code_model: str = None, 
                 feedback_model: str = None, vlm_model: str = None,
                 report_model: str = None, end_stage: int = None) -> str:
@@ -341,13 +371,7 @@ class RunExperimentTool(Tool):
             print(f"\n🚀 Starting AI-Scientist-v2 experiment...")
             print(f"   You will see real-time progress below:\n")
             
-            process = subprocess.run(
-                cmd,
-                cwd=run_dir,
-                text=True,
-                check=False,
-                env=env
-            )
+            returncode, stderr_tail = self._run_streaming(cmd, cwd=run_dir, env=env)
 
             if os.path.exists(env_failure_file):
                 with open(env_failure_file, "r", encoding="utf-8") as f:
@@ -355,14 +379,23 @@ class RunExperimentTool(Tool):
                 failure.update({"results_directory": run_dir, "log_directory": log_dir})
                 return json.dumps(failure)
 
-            if process.returncode != 0:
+            if returncode != 0:
+                error_line = next((ln for ln in reversed(stderr_tail) if ln.strip()), "")
                 return json.dumps({
                     "status": "failure",
-                    "summary": f"AI-Scientist-v2 script failed to execute. Python executable: {python_executable}",
+                    "summary": (
+                        f"AI-Scientist-v2 script exited with code {returncode} before running any experiment. "
+                        f"Last error: {error_line[:300]}"
+                    ),
+                    "error": error_line[:500],
+                    "stderr_tail": stderr_tail[-25:],
                     "results_directory": run_dir,
                     "log_directory": log_dir,
                     "command": " ".join(cmd),
-                    "note": "Check terminal output above for error details"
+                    "recommendation": (
+                        "This is a crash of the runner itself (import error, bad config, missing dependency), not a "
+                        "failed experiment. Do not re-run with the same inputs; report the error line in your final answer."
+                    ),
                 })
 
             # 4. Parse and Return Results

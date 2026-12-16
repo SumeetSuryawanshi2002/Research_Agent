@@ -56,7 +56,8 @@ def test_preflight_detects_packages_the_idea_names(monkeypatch):
 def test_run_experiment_tool_refuses_to_launch_on_missing_package(tmp_path, monkeypatch):
     import freephdlabor.toolkits.run_experiment_tool as rt
     monkeypatch.setattr(env, "is_installed", lambda name: name != "torchvision")
-    monkeypatch.setattr(rt.subprocess, "run", lambda *a, **k: pytest.fail("the runner must not be launched"))
+    monkeypatch.setattr(rt.RunExperimentTool, "_run_streaming",
+                        staticmethod(lambda *a, **k: pytest.fail("the runner must not be launched")))
     tool = rt.RunExperimentTool(workspace_dir=str(tmp_path))
     idea = [{"Name": "ls_cifar", "Title": "Label smoothing", "Short Hypothesis": "x",
              "Abstract": "Train a small CNN on CIFAR-10 using torchvision transforms.", "Experiments": ["train"]}]
@@ -69,13 +70,13 @@ def test_run_experiment_tool_surfaces_the_runner_environment_failure(tmp_path, m
     import freephdlabor.toolkits.run_experiment_tool as rt
     monkeypatch.setattr(env, "is_installed", lambda name: True)
 
-    def fake_run(cmd, cwd=None, env=None, **kw):
-        assert env["FREEPHDLABOR_ENV_FAILURE_FILE"].startswith(cwd)
-        env_mod = __import__("freephdlabor.toolkits.experiment_env", fromlist=["x"])
-        env_mod.write_failure_file(env["FREEPHDLABOR_ENV_FAILURE_FILE"], "torchvision", 4)
-        return types.SimpleNamespace(returncode=1)
+    def fake_run(cmd, cwd=None, env=None):
+        proc_env = env
+        assert proc_env["FREEPHDLABOR_ENV_FAILURE_FILE"].startswith(cwd)
+        globals()["env"].write_failure_file(proc_env["FREEPHDLABOR_ENV_FAILURE_FILE"], "torchvision", 4)
+        return 1, ["Experiment stopped: environment failure"]
 
-    monkeypatch.setattr(rt.subprocess, "run", fake_run)
+    monkeypatch.setattr(rt.RunExperimentTool, "_run_streaming", staticmethod(fake_run))
     tool = rt.RunExperimentTool(workspace_dir=str(tmp_path))
     idea = [{"Name": "ls_cifar", "Title": "t", "Short Hypothesis": "x", "Abstract": "a CNN", "Experiments": ["e"]}]
     out = json.loads(tool.forward(json.dumps(idea)))
@@ -202,3 +203,44 @@ def test_torchvision_declared_in_experiments_extra():
     with open(os.path.join(ROOT, "pyproject.toml"), "rb") as fh:
         extras = tomllib.load(fh)["project"]["optional-dependencies"]["experiments"]
     assert any(dep.split("#")[0].strip().startswith("torchvision") for dep in extras)
+
+
+# ---- 5. eighth run: the shim must not import the freephdlabor package, and runner crashes must be reported -----------
+
+def test_env_manifest_imports_in_a_fresh_interpreter_without_the_package(tmp_path):
+    """Eighth V100 run: `import freephdlabor.toolkits...` inside the runner subprocess ran the package __init__,
+    which imports the agent tree and is circular there. Load from a clean interpreter, outside the repo."""
+    import subprocess
+    code = (
+        "import sys; sys.path.insert(0, %r)\n"
+        "from ai_scientist.treesearch import env_manifest as m\n"
+        "assert 'freephdlabor' not in sys.modules and 'smolagents' not in sys.modules, sorted(sys.modules)\n"
+        "print(m.environment_prompt()['Installed Packages'][:20])\n"
+    ) % RUNNER
+    proc = subprocess.run([sys.executable, "-I", "-c", code], cwd=str(tmp_path), capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.startswith("The ONLY third-party")
+
+
+def test_run_experiment_tool_reports_runner_crash_with_stderr_tail(tmp_path, monkeypatch):
+    import textwrap
+    import freephdlabor.toolkits.run_experiment_tool as rt
+    monkeypatch.setattr(env, "is_installed", lambda name: True)
+    fake_runner = tmp_path / "runner"
+    fake_runner.mkdir()
+    (fake_runner / "bfts_config.yaml").write_text(
+        "agent:\n  code: {model: x}\n  feedback: {model: x}\n  vlm_feedback: {model: x}\nreport: {model: x}\n", encoding="utf-8")
+    (fake_runner / "launch_scientist_bfts.py").write_text(textwrap.dedent("""
+        import sys
+        print("progress line on stdout")
+        sys.stderr.write("Traceback (most recent call last):\\n  File \\"x.py\\", line 1, in <module>\\n")
+        sys.stderr.write("ImportError: cannot import name 'GenerateIdeaTool' from partially initialized module\\n")
+        sys.exit(1)
+    """), encoding="utf-8")
+    tool = rt.RunExperimentTool(workspace_dir=str(tmp_path / "ws"))
+    tool.ai_scientist_path = str(fake_runner)
+    idea = [{"Name": "x", "Title": "t", "Short Hypothesis": "h", "Abstract": "a CNN", "Experiments": ["e"]}]
+    out = json.loads(tool.forward(json.dumps(idea)))
+    assert out["status"] == "failure" and out["error"].startswith("ImportError: cannot import name 'GenerateIdeaTool'")
+    assert "exited with code 1" in out["summary"] and "GenerateIdeaTool" in out["summary"]
+    assert any("Traceback" in ln for ln in out["stderr_tail"]) and "Do not re-run" in out["recommendation"]

@@ -1,7 +1,7 @@
 """Shim that gives the tree search the shared experiment-environment helpers from the freephdlabor package.
 
-The runner is launched as a subprocess with the run directory as cwd, so the repository root is not
-necessarily importable; add it when needed. Everything in ``experiment_env`` is stdlib-only.
+The runner is a subprocess with the run directory as cwd; ``experiment_env.py`` is stdlib-only and is loaded by
+file path so nothing from the ``freephdlabor`` package (agents, smolagents, LiteLLM) is imported here.
 """
 from __future__ import annotations
 
@@ -11,23 +11,31 @@ import sys
 
 logger = logging.getLogger("ai-scientist")
 
-try:  # pragma: no cover - exercised on the node, where the venv has freephdlabor installed
-    from freephdlabor.toolkits.experiment_env import (  # noqa: F401
-        environment_prompt,
-        failure_report,
-        missing_module_from,
-        write_failure_file,
-    )
-except ImportError:  # pragma: no cover
-    _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", ".."))
-    if _ROOT not in sys.path:
-        sys.path.insert(0, _ROOT)
-    from freephdlabor.toolkits.experiment_env import (  # noqa: F401
-        environment_prompt,
-        failure_report,
-        missing_module_from,
-        write_failure_file,
-    )
+# Load experiment_env.py by file path, NOT through `import freephdlabor.toolkits...`: importing that package runs
+# freephdlabor/toolkits/__init__.py, which imports the whole agent tree and is circular inside the runner subprocess
+# (eighth V100 run: every launch died with "cannot import name 'GenerateIdeaTool' from partially initialized module").
+_ENV_PATH = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", "freephdlabor", "toolkits", "experiment_env.py")
+)
+
+
+def _load_experiment_env():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_freephdlabor_experiment_env", _ENV_PATH)
+    if spec is None or spec.loader is None:  # pragma: no cover
+        raise ImportError(f"experiment_env.py not found at {_ENV_PATH}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault(spec.name, module)
+    spec.loader.exec_module(module)
+    return module
+
+
+_env = _load_experiment_env()
+environment_prompt = _env.environment_prompt
+failure_report = _env.failure_report
+missing_module_from = _env.missing_module_from
+write_failure_file = _env.write_failure_file
 
 
 class EnvironmentFailure(RuntimeError):
