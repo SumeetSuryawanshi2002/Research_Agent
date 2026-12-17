@@ -13,6 +13,7 @@ This tool provides comprehensive visual analysis including:
 Uses the VLM functionality from freephdlabor.llm for image and document analysis.
 """
 
+import glob
 import json
 import os
 import re
@@ -63,7 +64,7 @@ class VLMDocumentAnalysisTool(Tool):
     inputs = {
         "file_paths": {
             "type": "string", 
-            "description": "Single file path or JSON list of file paths to analyze (supports images: PNG, JPG, PDF pages)"
+            "description": "Single file path, a folder, a wildcard such as 'downloaded_papers/*.pdf', or a JSON list of paths (PNG, JPG, PDF). Several PDFs return a quick overview of each; one PDF is read in full."
         },
         "analysis_focus": {
             "type": "string",
@@ -134,6 +135,12 @@ class VLMDocumentAnalysisTool(Tool):
             valid_paths = []
             for path in paths:
                 try:
+                    if any(c in path for c in "*?"):
+                        matches = self._expand_glob(path)
+                        if not matches:
+                            print(f"Warning: no file matches pattern: {path}")
+                        valid_paths.extend(matches)
+                        continue
                     resolved_path = self._safe_path(path) if self.working_dir else path
                     print(f"Resolved Path {resolved_path}")
                     if os.path.isdir(resolved_path):
@@ -164,9 +171,11 @@ class VLMDocumentAnalysisTool(Tool):
                 if analysis_focus == "pdf_validation":
                     # Use PDF validation pipeline for LaTeX compilation checking
                     return self._analyze_pdf_comprehensively(pdf_files[0])
-                elif analysis_focus == "pdf_reading":
+                elif analysis_focus == "pdf_reading" and len(pdf_files) == 1:
                     # Use PDF reading pipeline for research paper content analysis
                     return self._analyze_pdf_for_research(pdf_files[0], analysis_focus)
+                elif len(pdf_files) > 1:
+                    return self._summarise_pdfs(pdf_files)
                 else:
                     # For other modes, default to PDF reading behavior
                     return self._analyze_pdf_for_research(pdf_files[0], analysis_focus)
@@ -299,7 +308,8 @@ class VLMDocumentAnalysisTool(Tool):
             
             # Step 2: Analyze images with research-focused questions
             image_analyses = []
-            for image_info in extracted_data["images"]:
+            figures = self._main_figures(extracted_data["images"])
+            for image_info in figures:
                 # Generate research-focused questions instead of validation questions
                 research_questions = self._generate_research_questions(
                     image_info["context"], 
@@ -330,6 +340,7 @@ class VLMDocumentAnalysisTool(Tool):
                 "analysis_type": f"research_paper_analysis_{analysis_focus}",
                 "document_length": len(extracted_data["text"]),
                 "images_analyzed": len(image_analyses),
+                "images_in_document": len(extracted_data["images"]),
                 "research_insights": research_insights,
                 "full_text": extracted_data["text"][:5000] + "..." if len(extracted_data["text"]) > 5000 else extracted_data["text"],
                 "image_analyses": image_analyses,
@@ -342,6 +353,64 @@ class VLMDocumentAnalysisTool(Tool):
                 "pdf_path": pdf_path  # Use original path in error case
             })
     
+    MIN_FIGURE_PIXELS = 200  # shorter side; below this it is an icon, a legend swatch or a dataset thumbnail
+
+    def _main_figures(self, images: List[Dict]) -> List[Dict]:
+        """The few images worth a VLM call when reading a paper, in page order.
+
+        A PDF stores every thumbnail of a sample grid as its own image: one dataset paper had 105 of them and reading
+        it took 52 minutes of VLM calls about individual toy cars. Keep the largest distinct ones.
+        """
+        try:
+            limit = max(0, int(os.environ.get("FREEPHDLABOR_VLM_MAX_FIGURES", "4")))
+        except ValueError:
+            limit = 4
+        seen, candidates = set(), []
+        for image in images:
+            if not image.get("image_path") or image.get("xref") in seen:
+                continue
+            seen.add(image.get("xref"))
+            if min(image.get("width", 0), image.get("height", 0)) >= self.MIN_FIGURE_PIXELS:
+                candidates.append(image)
+        largest = sorted(candidates, key=lambda i: i["width"] * i["height"], reverse=True)[:limit]
+        return sorted(largest, key=lambda i: i["image_id"])
+
+    def _summarise_pdfs(self, pdf_paths: List[str]) -> str:
+        """Title and abstract region of several PDFs, text only, so the agent can pick which one to read in full."""
+        if not PYMUPDF_AVAILABLE:
+            return json.dumps({"error": "PyMuPDF not available", "message": "Install PyMuPDF with: pip install PyMuPDF"})
+        papers = []
+        for path in pdf_paths:
+            try:
+                with fitz.open(path) as doc:
+                    first_page = doc.load_page(0).get_text() if len(doc) else ""
+                    papers.append({"file": path, "pages": len(doc), "first_page": " ".join(first_page.split())[:1500]})
+            except Exception as e:  # noqa: BLE001 - one corrupt download must not hide the others
+                papers.append({"file": path, "error": str(e)})
+        return json.dumps({
+            "status": "success",
+            "analysis_type": "paper_overview",
+            "papers": papers,
+            "next_step": "Call this tool with ONE of these file paths to read that paper in full.",
+        }, indent=2)
+
+    def _expand_glob(self, pattern: str) -> List[str]:
+        """Documents matching a wildcard path, restricted to the workspace."""
+        root = self.working_dir
+        full = pattern if os.path.isabs(pattern) or not root else os.path.join(root, pattern)
+        matches = glob.glob(full)
+        if not matches and root and not os.path.isabs(pattern):
+            # same leniency as _safe_path: the agent often omits the parent folder (ideation_agent/...)
+            matches = glob.glob(os.path.join(root, "**", pattern), recursive=True)
+        inside = []
+        for match in sorted(matches):
+            real = os.path.realpath(match)
+            if root and os.path.commonpath([os.path.realpath(root), real]) != os.path.realpath(root):
+                continue
+            if os.path.isfile(real) and real.lower().endswith(self.DOCUMENT_EXT):
+                inside.append(os.path.abspath(match))
+        return inside
+
     def _extract_pdf_content(self, pdf_path: str) -> Dict[str, Any]:
         """Extract text and images from PDF using PyMuPDF."""
         doc = fitz.open(pdf_path)
@@ -426,6 +495,9 @@ class VLMDocumentAnalysisTool(Tool):
                 
                 images.append({
                     "image_id": image_counter,
+                    "xref": xref,
+                    "width": base_image.get("width", 0),
+                    "height": base_image.get("height", 0),
                     "image_path": temp_file.name,
                     "page_number": page_num,
                     "context": context,

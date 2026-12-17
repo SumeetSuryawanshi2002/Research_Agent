@@ -548,3 +548,35 @@ chained standardise + run + list + run again + a test script in one code block d
    without the profile's env vars demanded `OPENAI_API_KEY` (seen in the post-fix import check on the node). The
    client is now created on first use from `RUN_EXPERIMENT_REPORT_MODEL`, with a clear error and no proprietary
    fallback.
+
+### Ninth run (2026-12-17 14:07, same CIFAR-10 task, no results after 3 h)
+
+The runner started for the first time since the sixth run, and failed inside the tree search. Launch 1 (CIFAR-10)
+crashed after 2 s. Launch 2 made 6 attempts in 90 min: four executed text such as `.org` / `igo` as code, one used
+the short dataset id `imdb`, one died on a missing `isatty`. No GPU work was done.
+
+Causes and fixes
+1. **Workers shared one HTTP connection.** The parent makes a model call, then forks; both workers inherited its open
+   socket and wrote into it together. Ollama parsed one worker's `POST ...` as the other's JSON body (HTTP 400
+   `invalid character 'P'`; same message reproduced locally). `backend_local.py` now keeps one client per process.
+2. **System-only prompts.** The runner sends almost every prompt as a system message with no user message. Ollama's
+   qwen3-coder renderer (`model/renderers/qwen3coder.go`) opens the assistant turn only after a non-system message, so
+   the model continued an unfinished conversation. Such prompts now go out as the user turn.
+3. **One worker error ended the run.** openai's status errors cannot be unpickled, which broke the process pool and
+   hid the message. Workers raise a plain-text `WorkerError`; one failure skips that attempt, three steps in which
+   every worker fails stop the run.
+4. **Slow verdicts.** On `/v1` Ollama thinks by default and the openai client times out at 600 s, so the profile's
+   `think: false` / `timeout: 1800` did not reach the runner. Both are exported now (`RUN_EXPERIMENT_THINK`,
+   `RUN_EXPERIMENT_TIMEOUT`). Best-node selection and the progress summary skip the LLM when every attempt failed
+   (about 10 min per step), and summaries are cached per journal state.
+5. **Script environment**: stdout has the stream attributes libraries probe; the prompt lists full Hub dataset ids and
+   is also given to the debug step; text that is not a fenced script is never executed.
+6. **GPUs**: experiments started at card 0 (the other team's Ollama). `run_experiment_tool.gpu_ids` limits them to
+   4-7, most free memory first.
+7. **Reporting**: zero working attempts is `no_working_experiment`, no longer `success`; a runner crash is labelled
+   `runner_crash`. Manager rules 9-10: no new idea after a runner fault, and never replace the user's dataset/model
+   (this run switched CIFAR-10 to BERT on MRPC).
+8. **Paper reading**: one PDF cost 52 min because all 105 embedded thumbnails went to the VLM. Reading uses at most 4
+   large distinct figures (`FREEPHDLABOR_VLM_MAX_FIGURES`); a folder or wildcard returns a text overview.
+Not fixed here: SearXNG returned 403, so the running instance does not have the JSON format enabled (runbook section 2).
+Tests: `tests/test_ninth_run_fixes.py`.

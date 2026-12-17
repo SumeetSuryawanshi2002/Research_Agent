@@ -32,13 +32,19 @@ MANAGER_OPERATING_RULES = """## OPERATING RULES (read first, they override every
 8. A specialist failing with a model error (timeout, generation error) is retried ONCE with a shorter,
    one-sentence task. Never replace the specialist's work with files you write yourself
    (paper_workspace/*, references.bib, structure_analysis.txt are produced by the specialists only).
-9. NO PAPER WITHOUT RESULTS. If `experimentation_agent` reports that the experiment could not be run
-   (not computational, needs a laboratory/animals/patients/surveys, dataset unavailable, runner failed),
-   do NOT call resource_preparation_agent or writeup_agent: there is nothing to write up, and the writeup
-   stage then burns 100+ steps on an empty paper. Instead call `ideation_agent` ONCE more with the
-   failure reason and the instruction "propose a purely computational experiment on a public
-   HuggingFace dataset that can run as a Python script on one GPU in under an hour". If the second idea
-   cannot be run either, write an honest `final_answer` (rule 4) naming the blocker.
+9. NO PAPER WITHOUT RESULTS. If `experimentation_agent` reports no results, do NOT call
+   resource_preparation_agent or writeup_agent: there is nothing to write up, and the writeup stage then
+   burns 100+ steps on an empty paper. What to do next depends on the reason:
+   a) The IDEA cannot run (not computational, needs a laboratory/animals/patients/surveys, dataset
+      unavailable): call `ideation_agent` ONCE more with the failure reason and the instruction "propose a
+      purely computational experiment on a public HuggingFace dataset that can run as a Python script on
+      one GPU in under an hour". If the second idea cannot be run either, go to (b).
+   b) The RUNNER or ENVIRONMENT failed (crash, "exited with code", missing package, model server error, no
+      working script): a new idea would hit the same fault. Write an honest `final_answer` (rule 4) that
+      quotes the error line.
+10. KEEP THE USER'S EXPERIMENT. When the user names a dataset, model, conditions, epochs, seeds or metrics,
+   copy them word for word into every `ideation_agent` and `experimentation_agent` task. Never replace them
+   with something else (e.g. CIFAR-10 with a text dataset, a CNN with BERT) because a run failed.
 
 """
 

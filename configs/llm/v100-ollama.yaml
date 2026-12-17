@@ -49,6 +49,9 @@ run_experiment_tool:
   feedback_model: qwen3:32b
   vlm_model: qwen3-vl:4b
   report_model: qwen3:32b
+  # Cards the generated experiments may use (nvidia-smi numbering); each worker takes the one with the most free
+  # memory. Without this they start at card 0, which belongs to the other team's Ollama. Empty or absent = all cards.
+  gpu_ids: [4, 5, 6, 7]
 
 # Runtime installs the experimentation agent may perform through install_package (InstallPackageTool).
 # Enforced outside the model: only these names, torch-family packages from torch_index_url with torch pinned to the

@@ -6,26 +6,34 @@ SGLang). Mirrors ``backend_openai.query`` but:
 * emulates forced function calling when the server returns no tool call, by asking for
   JSON that matches the function's parameter schema (``response_format`` JSON mode) and
   validating it with jsonschema,
-* never sends ``seed`` or ``n`` (ignored or rejected by some servers).
+* never sends ``seed`` or ``n`` (ignored or rejected by some servers),
+* sends a system-only prompt as a user message (see ``_messages``),
+* keeps one HTTP client per process (see ``_setup_client``).
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import time
 from typing import Any
 
 import jsonschema
 import openai
-from funcy import notnone, once, select_values
+from funcy import notnone, select_values
 
 from .utils import FunctionSpec, OutputType, backoff_create, opt_messages_to_list
 
 logger = logging.getLogger("ai-scientist")
 
 _client: openai.OpenAI | None = None
+_client_pid: int | None = None
+
+# Used when the caller sets no limit. Generous for one experiment script, but finite: an unbounded answer on a
+# ~5 tok/s server would otherwise run into the request timeout and be generated again from scratch.
+DEFAULT_MAX_TOKENS = int(os.environ.get("RUN_EXPERIMENT_MAX_OUTPUT_TOKENS", "8192"))
 
 LOCAL_TIMEOUT_EXCEPTIONS = (
     openai.RateLimitError,
@@ -37,12 +45,44 @@ LOCAL_TIMEOUT_EXCEPTIONS = (
 _JSON_BLOCK = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 
 
-@once
 def _setup_client() -> None:
-    global _client
+    """Create the client on first use in each process.
+
+    The tree search makes a call in the parent and then forks its workers. A client created before the fork is
+    inherited together with its open keep-alive socket, so two workers wrote their requests into the same TCP
+    connection: Ollama parsed one worker's "POST ..." as the other's JSON body (HTTP 400 "invalid character 'P'
+    looking for beginning of value"), and responses were cut short or crossed.
+    """
+    global _client, _client_pid
+    if _client is not None and _client_pid == os.getpid():
+        return
     from ai_scientist.local_models import local_client
 
     _client = local_client(max_retries=0)
+    _client_pid = os.getpid()
+
+
+def _messages(system_message: str | None, user_message: str | None) -> list[dict[str, Any]]:
+    """Chat messages, with a system-only prompt sent as the user turn.
+
+    The runner passes nearly every prompt as ``system_message`` alone. Ollama's qwen3-coder renderer opens the
+    assistant turn only after a non-system message, so the model received an unfinished conversation and answered
+    with fragments such as ".org" or nothing at all. Other chat templates reject a conversation with no user turn.
+    """
+    if system_message and not user_message:
+        return opt_messages_to_list(None, system_message)
+    return opt_messages_to_list(system_message, user_message)
+
+
+def _create(**kwargs: Any) -> Any:
+    """One chat completion with backoff; drops ``reasoning_effort`` for servers that do not accept it."""
+    try:
+        return backoff_create(_client.chat.completions.create, LOCAL_TIMEOUT_EXCEPTIONS, **kwargs)
+    except openai.BadRequestError as exc:
+        if "reasoning_effort" in kwargs and re.search(r"reason|think", str(exc), re.IGNORECASE):
+            kwargs.pop("reasoning_effort")
+            return backoff_create(_client.chat.completions.create, LOCAL_TIMEOUT_EXCEPTIONS, **kwargs)
+        raise
 
 
 def _extract_json(text: str) -> dict | None:
@@ -82,9 +122,7 @@ def _json_fallback(messages: list[dict[str, Any]], func_spec: FunctionSpec, filt
     last_error: Exception | None = None
     for attempt in range(2):
         try:
-            completion = backoff_create(
-                _client.chat.completions.create,
-                LOCAL_TIMEOUT_EXCEPTIONS,
+            completion = _create(
                 messages=fallback_messages,
                 response_format={"type": "json_object"},
                 **kwargs,
@@ -108,7 +146,7 @@ def query(
     **model_kwargs,
 ) -> tuple[OutputType, float, int, int, dict]:
     _setup_client()
-    from ai_scientist.local_models import strip_local_prefix
+    from ai_scientist.local_models import strip_local_prefix, thinking_kwargs
 
     filtered_kwargs: dict = select_values(notnone, model_kwargs)  # type: ignore[arg-type]
     filtered_kwargs.pop("seed", None)
@@ -116,14 +154,14 @@ def query(
     filtered_kwargs.pop("reasoning_effort", None)
     if "model" in filtered_kwargs:
         filtered_kwargs["model"] = strip_local_prefix(filtered_kwargs["model"])
+    filtered_kwargs.setdefault("max_tokens", DEFAULT_MAX_TOKENS)
+    filtered_kwargs.update(thinking_kwargs())
 
-    messages = opt_messages_to_list(system_message, user_message)
+    messages = _messages(system_message, user_message)
 
     t0 = time.time()
     if func_spec is None:
-        completion = backoff_create(
-            _client.chat.completions.create,
-            LOCAL_TIMEOUT_EXCEPTIONS,
+        completion = _create(
             messages=messages,
             **filtered_kwargs,
         )
@@ -135,9 +173,7 @@ def query(
         completion = None
         output = None
         try:
-            completion = backoff_create(
-                _client.chat.completions.create,
-                LOCAL_TIMEOUT_EXCEPTIONS,
+            completion = _create(
                 messages=messages,
                 **tool_kwargs,
             )

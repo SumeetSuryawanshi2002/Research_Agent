@@ -118,6 +118,22 @@ class RunExperimentTool(Tool):
         return "python"
 
     @staticmethod
+    def _node_counts(run_log_dir: str):
+        """(attempts, working attempts) over every stage journal of a run; (0, 0) when no journal was saved."""
+        import glob
+
+        total, working = 0, 0
+        for path in glob.glob(os.path.join(run_log_dir, "stage_*", "journal.json")):
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    nodes = json.load(fh).get("nodes", [])
+            except (OSError, ValueError):
+                continue
+            total += len(nodes)
+            working += sum(1 for n in nodes if n.get("is_buggy") is False)
+        return total, working
+
+    @staticmethod
     def _run_streaming(cmd, cwd, env, keep_lines: int = 200):
         """Run the runner, streaming its output to the console while keeping the stderr tail.
 
@@ -380,11 +396,19 @@ class RunExperimentTool(Tool):
                 return json.dumps(failure)
 
             if returncode != 0:
+                import glob
+
                 error_line = next((ln for ln in reversed(stderr_tail) if ln.strip()), "")
+                counts = [self._node_counts(d) for d in glob.glob(os.path.join(run_dir, "experiments", "*", "logs", "*-run"))]
+                attempts, working = sum(c[0] for c in counts), sum(c[1] for c in counts)
+                progress = (
+                    f"after {attempts} attempts ({working} working)" if attempts else "before running any experiment"
+                )
                 return json.dumps({
                     "status": "failure",
+                    "failure_kind": "runner_crash",
                     "summary": (
-                        f"AI-Scientist-v2 script exited with code {returncode} before running any experiment. "
+                        f"AI-Scientist-v2 script exited with code {returncode} {progress}. "
                         f"Last error: {error_line[:300]}"
                     ),
                     "error": error_line[:500],
@@ -394,7 +418,9 @@ class RunExperimentTool(Tool):
                     "command": " ".join(cmd),
                     "recommendation": (
                         "This is a crash of the runner itself (import error, bad config, missing dependency), not a "
-                        "failed experiment. Do not re-run with the same inputs; report the error line in your final answer."
+                        "failed experiment. Do not re-run with the same inputs; report the error line in your final answer. "
+                        "The research idea is not the problem: do not propose a different one, and do not guess at causes "
+                        "the error line does not state."
                     ),
                 })
 
@@ -436,6 +462,24 @@ class RunExperimentTool(Tool):
             
             # Get the latest run (highest index)
             latest_run = max(run_dirs, key=lambda x: int(x.split('-')[0]))
+            attempts, working = self._node_counts(os.path.join(logs_dir, latest_run))
+            if attempts and not working:
+                # The runner exits normally when stage 1 uses up its attempts; that is not a result to write up.
+                return json.dumps({
+                    "status": "failure",
+                    "failure_kind": "no_working_experiment",
+                    "summary": (
+                        f"The tree search made {attempts} attempts and none of the generated scripts produced a valid "
+                        "result. There are no experimental results."
+                    ),
+                    "attempts": attempts,
+                    "results_directory": exp_dir,
+                    "log_directory": log_dir,
+                    "recommendation": (
+                        "Report this failure. Do not describe or estimate results. The generated scripts and their "
+                        "errors are in the journal.json files under the results directory."
+                    ),
+                })
             summary_path = os.path.join(logs_dir, latest_run, "research_summary.json")
             if not os.path.exists(summary_path):
                 return json.dumps({

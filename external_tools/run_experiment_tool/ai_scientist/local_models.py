@@ -7,7 +7,9 @@ launcher exports from the active LLM profile:
 
     RUN_EXPERIMENT_API_BASE   e.g. http://127.0.0.1:11434/v1  or  http://gpu-box:8000/v1
     RUN_EXPERIMENT_API_KEY    usually "EMPTY" for local servers
-    RUN_EXPERIMENT_PROVIDER   ollama | vllm | openai_compatible (informational)
+    RUN_EXPERIMENT_PROVIDER   ollama | vllm | openai_compatible
+    RUN_EXPERIMENT_TIMEOUT    seconds per request (default 1800; the openai client's own default is 600)
+    RUN_EXPERIMENT_THINK      "0" turns hybrid reasoning off on Ollama (its /v1 API thinks unless told not to)
 
 A model is treated as *local* when RUN_EXPERIMENT_API_BASE is set and the model name does
 not look like a proprietary hosted model, or when the name carries an explicit ``local/``
@@ -25,6 +27,27 @@ LOCAL_PREFIX = "local/"
 _PROPRIETARY_MARKERS = ("gpt-", "claude", "gemini", "grok", "o1-", "o3-", "o4-", "bedrock/", "vertex_ai/")
 
 MAX_NUM_TOKENS = int(os.environ.get("RUN_EXPERIMENT_MAX_TOKENS", "4096"))
+DEFAULT_TIMEOUT = 1800.0
+
+
+def request_timeout() -> float:
+    """Seconds per request. At ~5 tok/s the openai client's 600 s default aborts and re-sends long answers."""
+    try:
+        value = float(os.environ.get("RUN_EXPERIMENT_TIMEOUT") or DEFAULT_TIMEOUT)
+    except ValueError:
+        return DEFAULT_TIMEOUT
+    return value if value > 0 else DEFAULT_TIMEOUT
+
+
+def thinking_kwargs() -> dict[str, Any]:
+    """Request arguments that switch hybrid reasoning off, when the profile asks for it.
+
+    Ollama enables thinking by default on every model that supports it, so without this qwen3:32b spent minutes
+    reasoning before each small verdict even though the profile says ``think: false``.
+    """
+    if os.environ.get("RUN_EXPERIMENT_PROVIDER", "").lower() == "ollama" and os.environ.get("RUN_EXPERIMENT_THINK") == "0":
+        return {"reasoning_effort": "none"}
+    return {}
 
 
 def api_base() -> str | None:
@@ -59,10 +82,12 @@ def local_client(max_retries: int = 2, timeout: float | None = None) -> openai.O
         raise RuntimeError(
             "RUN_EXPERIMENT_API_BASE is not set; cannot build a local OpenAI-compatible client."
         )
-    kwargs: dict[str, Any] = {"api_key": api_key(), "base_url": base, "max_retries": max_retries}
-    if timeout is not None:
-        kwargs["timeout"] = timeout
-    return openai.OpenAI(**kwargs)
+    return openai.OpenAI(
+        api_key=api_key(),
+        base_url=base,
+        max_retries=max_retries,
+        timeout=timeout if timeout is not None else request_timeout(),
+    )
 
 
 def is_local_client(client: Any) -> bool:
@@ -92,6 +117,7 @@ def chat(
     if system_message:
         full_messages.append({"role": "system", "content": system_message})
     full_messages.extend(messages)
+    extra = {**thinking_kwargs(), **extra}
 
     outputs: list[str] = []
     for _ in range(max(1, n)):

@@ -6,6 +6,7 @@ Supports:
 - limits execution time
 """
 
+import io
 import logging
 import os
 import queue
@@ -68,14 +69,41 @@ def exception_summary(e, working_dir, exec_file_name, format_tb_ipython):
 
 
 class RedirectQueue:
+    """stdout/stderr of the generated script. Libraries (transformers, tqdm, logging) probe it like a real stream,
+    so it needs the text-stream attributes, not just write(): a missing isatty() crashed model loading."""
+
+    encoding = "utf-8"
+    errors = "replace"
+    closed = False
+
     def __init__(self, queue):
         self.queue = queue
 
     def write(self, msg):
         self.queue.put(msg)
+        return len(msg)
+
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
 
     def flush(self):
         pass
+
+    def isatty(self):
+        return False
+
+    def readable(self):
+        return False
+
+    def writable(self):
+        return True
+
+    def seekable(self):
+        return False
+
+    def fileno(self):
+        raise io.UnsupportedOperation("fileno")
 
 
 class Interpreter:

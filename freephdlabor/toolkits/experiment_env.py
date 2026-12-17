@@ -122,6 +122,12 @@ def preflight(idea_text: str, required: Iterable[str] = REQUIRED_PACKAGES) -> Di
     }
 
 
+HUB_DATASET_IDS = (
+    "uoft-cs/cifar10", "uoft-cs/cifar100", "ylecun/mnist", "zalando-datasets/fashion_mnist", "stanfordnlp/imdb",
+    "stanfordnlp/sst2", "nyu-mll/glue", "fancyzhx/ag_news",
+)
+
+
 def environment_prompt() -> Dict[str, str]:
     """The truthful replacement for AIDE's "all packages are already installed!" prompt section."""
     available, missing = installed_packages()
@@ -139,6 +145,13 @@ def environment_prompt() -> Dict[str, str]:
             "`datasets.load_dataset(...)` from the HuggingFace Hub and convert images with `numpy`/`PIL`."
         ),
     }
+    if "datasets" in available:
+        lines["HuggingFace datasets"] = (
+            "`load_dataset` needs the full `namespace/name` id; short names such as `imdb` or `cifar10` fail. Use: "
+            + ", ".join(f"`{i}`" for i in HUB_DATASET_IDS)
+            + " (GLUE tasks are configs: `load_dataset('nyu-mll/glue', 'sst2')`). Print `ds.column_names` before using "
+            "columns; they differ between datasets (CIFAR-10 has `img` and `label`)."
+        )
     return lines
 
 

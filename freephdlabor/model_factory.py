@@ -354,6 +354,19 @@ def experiment_tool_env(cfg: Dict[str, Any], endpoints: Optional[Dict[str, Endpo
     ):
         if key in exp and exp[key] is not None:
             env[var] = str(exp[key])
+    # The runner talks to the server directly, so the role defaults the agents get through LiteLLM (timeout, think)
+    # have to be handed over explicitly; a value under run_experiment_tool wins.
+    default_role = (cfg.get("roles") or {}).get("default") or {}
+    timeout = exp.get("timeout", default_role.get("timeout"))
+    if timeout is not None:
+        env["RUN_EXPERIMENT_TIMEOUT"] = str(timeout)
+    think = exp.get("think", default_role.get("think"))
+    if think is not None:
+        env["RUN_EXPERIMENT_THINK"] = "1" if think else "0"
+    gpu_ids = exp.get("gpu_ids") or []
+    if not isinstance(gpu_ids, (list, tuple)):
+        raise ValueError("run_experiment_tool.gpu_ids must be a list of GPU indices")
+    env["RUN_EXPERIMENT_GPU_IDS"] = ",".join(str(int(g)) for g in gpu_ids)
     if bool(cfg.get("open_only", True)):
         for var in ("RUN_EXPERIMENT_CODE_MODEL", "RUN_EXPERIMENT_FEEDBACK_MODEL", "RUN_EXPERIMENT_VLM_MODEL", "RUN_EXPERIMENT_REPORT_MODEL"):
             if var in env and is_proprietary_model(env[var]):

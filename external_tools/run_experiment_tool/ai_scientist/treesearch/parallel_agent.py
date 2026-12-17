@@ -28,6 +28,17 @@ logger = logging.getLogger("ai-scientist")
 
 ExecCallbackType = Callable[[str, bool], ExecutionResult]
 
+# Steps in a row in which every worker may fail before the run is stopped.
+MAX_FAILED_STEPS = 3
+
+
+class WorkerError(RuntimeError):
+    """A worker failure as plain text.
+
+    The original exception must not cross the process boundary: openai's status errors cannot be unpickled, and one
+    of them broke the whole process pool and hid the real message behind "BrokenProcessPool".
+    """
+
 
 def _safe_pickle_test(obj, name="object"):
     """Test if an object can be pickled"""
@@ -499,6 +510,7 @@ class MinimalAgent:
             ],
         }
         prompt["Instructions"] |= self._prompt_impl_guideline
+        prompt["Instructions"] |= self._prompt_environment
 
         if self.cfg.agent.data_preview:
             prompt["Data Overview"] = self.data_preview
@@ -652,19 +664,24 @@ class MinimalAgent:
                 temperature=self.cfg.agent.code.temp,
             )
 
+            completion_text = completion_text or ""
             code = extract_code(completion_text)
             nl_text = extract_text_up_to_code(completion_text)
 
-            if code and nl_text:
-                # merge all code blocks into a single string
-                return nl_text, code
+            # merge all code blocks into a single string. A fenced script without an outline is still a valid answer.
+            if code.strip() and "```" in completion_text:
+                return nl_text or "(the model gave no outline)", code
 
-            print("Plan + code extraction failed, retrying...")
+            print(
+                f"Plan + code extraction failed ({len(completion_text)} chars, starts with "
+                f"{completion_text[:120]!r}), retrying..."
+            )
             prompt["Parsing Feedback"] = (
                 "The code extraction failed. Make sure to use the format ```python ... ``` for the code blocks."
             )
         print("Final plan + code extraction attempt failed, giving up...")
-        return "", completion_text  # type: ignore
+        # Never execute prose as a script: fail with a message that says what went wrong.
+        return "", 'raise RuntimeError("Code generation failed: the model returned no valid python code block")'
 
     def parse_exec_result(
         self, node: Node, exec_result: ExecutionResult, workspace: str
@@ -1074,12 +1091,38 @@ class MinimalAgent:
         )
 
 
+def allowed_gpu_ids(num_gpus: int) -> List[int]:
+    """GPUs the experiments may use: RUN_EXPERIMENT_GPU_IDS ("4,5,6,7") when set, else all of them."""
+    raw = os.environ.get("RUN_EXPERIMENT_GPU_IDS", "")
+    ids = [int(p) for p in raw.split(",") if p.strip().isdigit()]
+    if not ids:
+        return list(range(num_gpus))
+    valid = [i for i in ids if i < num_gpus]
+    if not valid:
+        raise ValueError(f"RUN_EXPERIMENT_GPU_IDS={raw} names no GPU on this machine ({num_gpus} detected)")
+    return valid
+
+
+def free_gpu_memory() -> Dict[int, int]:
+    """Free MiB per GPU index, {} when nvidia-smi is unavailable."""
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=index,memory.free", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        return {int(i): int(m) for i, m in (line.split(",") for line in out.strip().splitlines())}
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return {}
+
+
 class GPUManager:
     """Manages GPU allocation across processes"""
 
-    def __init__(self, num_gpus: int):
-        self.num_gpus = num_gpus
-        self.available_gpus: Set[int] = set(range(num_gpus))
+    def __init__(self, gpu_ids: List[int]):
+        self.num_gpus = len(gpu_ids)
+        self.available_gpus: Set[int] = set(gpu_ids)
         self.gpu_assignments: Dict[str, int] = {}  # process_id -> gpu_id
 
     def acquire_gpu(self, process_id: str) -> int:
@@ -1088,7 +1131,9 @@ class GPUManager:
             raise RuntimeError("No GPUs available")
         print(f"Available GPUs: {self.available_gpus}")
         print(f"Process ID: {process_id}")
-        gpu_id = min(self.available_gpus)
+        # the model servers share these cards, so take the one with the most free memory
+        free = free_gpu_memory()
+        gpu_id = min(self.available_gpus, key=lambda g: (-free.get(g, 0), g))
         print(f"Acquiring GPU {gpu_id} for process {process_id}")
         self.available_gpus.remove(gpu_id)
         self.gpu_assignments[process_id] = gpu_id
@@ -1159,7 +1204,12 @@ class ParallelAgent:
         else:
             print(f"Detected {self.num_gpus} GPUs")
 
-        self.gpu_manager = GPUManager(self.num_gpus) if self.num_gpus > 0 else None
+        gpu_ids = allowed_gpu_ids(self.num_gpus) if self.num_gpus > 0 else []
+        if gpu_ids:
+            print(f"Experiments may use GPUs: {gpu_ids}")
+        self.num_gpus = len(gpu_ids)
+        self.gpu_manager = GPUManager(gpu_ids) if gpu_ids else None
+        self._failed_steps = 0
 
         if self.num_gpus > 0:
             self.num_workers = min(self.num_workers, self.num_gpus)
@@ -1427,6 +1477,7 @@ class ParallelAgent:
         os.makedirs(working_dir, exist_ok=True)
 
         if gpu_id is not None:
+            os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"  # same numbering as nvidia-smi
             os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
             logger.info(f"Process {process_id} assigned to GPU {gpu_id}")
         else:
@@ -1779,7 +1830,10 @@ class ParallelAgent:
             import traceback
 
             traceback.print_exc()
-            raise
+            raise WorkerError(f"{type(e).__name__}: {e}") from None
+        finally:
+            # a worker that fails mid-run must not leave its script holding the GPU
+            process_interpreter.cleanup_session()
 
     def _generate_hyperparam_tuning_idea(self) -> Optional[HyperparamTuningIdea]:
         """Generate the next hyperparam tuning idea based on what's been done.
@@ -2123,6 +2177,7 @@ class ParallelAgent:
 
         # Add results to journal
         print("Waiting for results")
+        worker_errors = []
         for i, future in enumerate(futures):
             try:
                 print("About to get result from future")
@@ -2149,6 +2204,12 @@ class ParallelAgent:
             except TimeoutError:
                 print("Worker process timed out, couldn't get the result")
                 logger.error(f"Worker process timed out, couldn't get the result")
+                worker_errors.append("worker timed out")
+            except WorkerError as e:
+                # one failed attempt, not a failed experiment: keep the other workers' results and go on
+                print(f"Worker failed, attempt skipped: {e}")
+                logger.error(f"Worker failed, attempt skipped: {e}")
+                worker_errors.append(str(e))
             except Exception as e:
                 print(f"Error processing node: {str(e)}")
                 logger.error(f"Error processing node: {str(e)}")
@@ -2165,6 +2226,13 @@ class ParallelAgent:
                 ):
                     self.gpu_manager.release_gpu(process_id)
                     logger.info(f"Released GPU for process {process_id}")
+
+        # Failed workers add no node, so the node-count limits never end a run in which every worker fails.
+        self._failed_steps = self._failed_steps + 1 if len(worker_errors) == len(futures) else 0
+        if self._failed_steps >= MAX_FAILED_STEPS:
+            raise WorkerError(
+                f"every worker failed in {self._failed_steps} consecutive steps; last error: {worker_errors[-1]}"
+            )
 
         # Not a code bug when every node died on the same missing import: stop instead of re-drafting.
         stop_on_environment_failure(self.journal.nodes)

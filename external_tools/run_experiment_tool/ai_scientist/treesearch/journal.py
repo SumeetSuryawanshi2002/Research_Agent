@@ -432,6 +432,11 @@ class Journal:
         if len(nodes) == 1:
             return nodes[0]
 
+        # Nothing to compare when no candidate produced a metric: asking the LLM cost minutes per step and it picked
+        # a node by "the most plausible ID structure". Take the latest attempt.
+        if all(n.metric is None or n.metric.value is None for n in nodes):
+            return nodes[-1]
+
         # Create evaluation prompt for LLM
         prompt = {
             "Introduction": (
@@ -500,6 +505,20 @@ class Journal:
         if not self.nodes:
             return "No experiments conducted yet."
 
+        # The step callback and the next step both ask for the summary of the same nodes; generate it once.
+        cache_key = (include_code, tuple((n.id, n.is_buggy, n.is_buggy_plots) for n in self.nodes))
+        cached = getattr(self, "_summary_cache", None)
+        if cached and cached[0] == cache_key:
+            return cached[1]
+
+        good_nodes = self.good_nodes
+        if not include_code and all(n.is_buggy for n in self.nodes):
+            # Only failures so far: each already has a one-paragraph analysis, so list them instead of paying for
+            # another LLM call to paraphrase them.
+            return "No attempt has worked yet. Failed attempts, do not repeat these mistakes:\n" + "\n".join(
+                f"- {n.exc_type or 'No valid result'}: {n.analysis or 'no analysis available'}" for n in self.buggy_nodes
+            )
+
         prompt = {
             "Introduction": (
                 "You are an AI researcher summarizing experimental progress. "
@@ -510,7 +529,7 @@ class Journal:
             "Failed Experiments": "",
         }
 
-        for node in self.good_nodes:
+        for node in good_nodes:
             exp_info = f"Design: {node.plan}\n  "
             exp_info += f"Results: {node.analysis}\n"
             exp_info += f"Metric: {str(node.metric)}\n"
@@ -538,6 +557,7 @@ class Journal:
             model=os.environ.get("RUN_EXPERIMENT_FEEDBACK_MODEL", "gpt-4o"),
             temperature=0.3,
         )
+        self._summary_cache = (cache_key, summary)
 
         return summary
 

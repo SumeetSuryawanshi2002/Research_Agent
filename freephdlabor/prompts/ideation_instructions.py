@@ -54,7 +54,9 @@ YOUR CAPABILITIES:
    - Analyze abstracts and conclusions to extract methodological gaps
 
 3. **VLM Analysis (When Available)**: If PDFs can be accessed
-   - Use VLMDocumentAnalysisTool with analysis_focus='pdf_reading' for deep technical analysis
+   - Use VLMDocumentAnalysisTool with analysis_focus='pdf_reading'. Pass the downloaded_papers folder first: that
+     returns the abstract of every paper in seconds. Then read at most TWO relevant papers in full, one per call
+     (each figure costs about half a minute)
    - Focus on experimental sections, results tables, and methodological diagrams
    - Extract quantitative baselines and performance metrics
 
