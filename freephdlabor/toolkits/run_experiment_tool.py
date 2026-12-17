@@ -178,6 +178,13 @@ class RunExperimentTool(Tool):
         vlm_model = vlm_model or os.environ.get('RUN_EXPERIMENT_VLM_MODEL', 'gpt-5.6')
         report_model = report_model or os.environ.get('RUN_EXPERIMENT_REPORT_MODEL', 'gpt-5.6')
         
+        # An end_stage written in the user's task wins over whatever the agent passed (or forgot to pass).
+        from ..user_task import user_end_stage, user_task_text
+        requested_stage = user_end_stage(self.workspace_dir)
+        if requested_stage and requested_stage != end_stage:
+            print(f"🎯 RunExperimentTool: using end_stage={requested_stage} from the user's task (agent passed {end_stage})")
+            end_stage = requested_stage
+
         # Validate and set end_stage parameter
         end_stage = end_stage or 4
         if end_stage not in [1, 2, 3, 4]:
@@ -267,7 +274,10 @@ class RunExperimentTool(Tool):
                         "recommendation": "Use IdeaStandardizationTool to convert the idea before calling RunExperimentTool"
                     })
                 
-                json.dump([idea_data], f)
+                # The code writer only sees the idea, which went through several rewrites: add the user's own words.
+                # A copy, so that the package preflight below still judges the idea alone.
+                requirements = user_task_text(self.workspace_dir)
+                json.dump([{**idea_data, "User Requirements": requirements} if requirements else idea_data], f)
             
             # Extract idea name for logging directory
             idea_name = idea_data.get("Name", idea_data.get("Title", "unknown_idea"))

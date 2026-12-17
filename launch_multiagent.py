@@ -67,6 +67,7 @@ def main():
     from freephdlabor.model_factory import build_role_models, apply_profile_env, OpenOnlyViolation
     from freephdlabor.utils import initialize_agent_system, save_agent_memory
     from freephdlabor.prompts.manager_instructions import frame_research_task
+    from freephdlabor.user_task import record_user_task
 
     # LiteLLM: drop params a given server does not support instead of failing
     litellm.drop_params = True
@@ -143,6 +144,7 @@ def main():
         os.makedirs(results_base_dir, exist_ok=True)
         print(f"📁 Created new workspace: {results_base_dir}")
 
+    record_user_task(results_base_dir, args.task, resume=bool(args.resume))
     os.environ["RESULTS_BASE_DIR"] = results_base_dir
     print(f"📁 Active workspace: {results_base_dir}")
     print(f"📝 Task: {task[:100]}{'...' if len(task) > 100 else ''}")

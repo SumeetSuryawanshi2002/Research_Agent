@@ -21,7 +21,7 @@ for _p in (ROOT, RUNNER):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-if importlib.util.find_spec("black") is None:  # formatting only; the dev venv does not carry it
+if "black" not in sys.modules and importlib.util.find_spec("black") is None:  # formatting only; the dev venv does not carry it
     _black = types.ModuleType("black")
     _black.format_str = lambda code, mode=None: code
     _black.FileMode = lambda: None

@@ -197,6 +197,14 @@ Your research idea:\n\n
             + self.task_desc["Short Hypothesis"]
             + "\n"
         )
+        if self.task_desc.get("User Requirements"):
+            task_desc += (
+                "Original request from the user:\n"
+                + self.task_desc["User Requirements"]
+                + "\nThe dataset, model size, conditions, epochs, seeds and metrics in the original request are fixed: "
+                "follow them exactly, also where the idea above or the stage goals differ. "
+                "Ignore the parts about agents, tools, stages and writing a paper; write only the experiment code.\n"
+            )
         if "Code" in self.task_desc:
             task_desc += "Code To Use:\n" + self.task_desc["Code"] + "\n"
         return task_desc

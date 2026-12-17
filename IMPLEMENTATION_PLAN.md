@@ -580,3 +580,17 @@ Causes and fixes
    large distinct figures (`FREEPHDLABOR_VLM_MAX_FIGURES`); a folder or wildcard returns a text overview.
 Not fixed here: SearXNG returned 403, so the running instance does not have the JSON format enabled (runbook section 2).
 Tests: `tests/test_ninth_run_fixes.py`.
+
+### Tenth run (2026-12-17 17:33, same task, partial log)
+
+The manager delegated only the first sentence of the task, despite rule 10: epsilon values, seeds, epochs, subset and
+`end_stage=1` did not reach the ideation agent. A second gap was found in the code: in stage 1 the code writer sees
+only the idea's title, abstract and hypothesis, not its `Experiments` field.
+
+The user's words no longer depend on a model copying them (`freephdlabor/user_task.py`):
+1. The launcher saves the task in `<workspace>/.user_task.json`; a resumed run keeps the original and adds the new text.
+2. The ideation and experimentation agents get it attached to every delegation.
+3. `RunExperimentTool` adds it to the idea as `User Requirements`, which the runner puts in every code-writing prompt.
+4. An `end_stage=N` in the task overrides the agent's argument; contradictory values are ignored.
+Instructions sent from the panel during a run are not recorded; they still reach only the agent that reads them.
+Tests: `tests/test_user_task_passthrough.py`.

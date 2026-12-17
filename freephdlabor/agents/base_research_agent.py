@@ -15,6 +15,7 @@ from ..logging.llm_logger import create_agent_logging_model
 from ..prompts.research_planning_templates import get_research_planning_templates
 from .context_compaction import ContextMonitoringCallback
 from .loop_guard import LoopGuardCallback
+from ..user_task import attach_user_task
 
 
 class BaseResearchAgent(CodeAgent):
@@ -30,6 +31,9 @@ class BaseResearchAgent(CodeAgent):
     WriteupAgent, and ManagerAgent while maintaining identical behavior.
     """
     
+    # Agents that design or run the experiment set this: they then get the user's original request with every task.
+    receives_user_task = False
+
     def __init__(self, model, agent_name, workspace_dir=None, planning_interval=None, **kwargs):
         """
         Initialize base research agent with common functionality.
@@ -128,6 +132,12 @@ class BaseResearchAgent(CodeAgent):
             **kwargs
         )
         
+    def __call__(self, task: str, **kwargs):
+        """Called when the manager delegates. The manager's wording may drop settings, so add the user's own text."""
+        if self.receives_user_task:
+            task = attach_user_task(task, self.workspace_dir)
+        return super().__call__(task, **kwargs)
+
     def create_python_executor(self):
         """
         Override to use WorkspacePythonExecutor that runs code in workspace directory.

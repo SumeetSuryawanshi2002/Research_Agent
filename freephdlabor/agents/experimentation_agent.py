@@ -35,6 +35,8 @@ class ExperimentationAgent(BaseResearchAgent):
     5. Report completion back to ManagerAgent
     """
     
+    receives_user_task = True
+
     def __init__(self, model, workspace_dir: Optional[str] = None, **kwargs):
         """
         Initialize the ExperimentationAgent.

@@ -40,6 +40,8 @@ class IdeationAgent(BaseResearchAgent):
     5. Return structured, validated research ideas ready for experimentation
     """
     
+    receives_user_task = True
+
     def __init__(self, model, workspace_dir=None, **kwargs):
         """
         Initialize the IdeationAgent.
