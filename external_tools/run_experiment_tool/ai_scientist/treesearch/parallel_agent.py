@@ -1117,6 +1117,16 @@ def free_gpu_memory() -> Dict[int, int]:
         return {}
 
 
+def seed_data_paths(node) -> list:
+    """The .npy files a seed run saved, or the conventional name when the folder cannot be read."""
+    folder = str(node.exp_results_dir) if node.exp_results_dir else ""
+    try:
+        found = sorted(f for f in os.listdir(folder) if f.endswith(".npy"))
+    except OSError:
+        found = []
+    return [f"{folder}/{name}" for name in (found or ["experiment_data.npy"])]
+
+
 class GPUManager:
     """Manages GPU allocation across processes"""
 
@@ -2359,17 +2369,13 @@ class ParallelAgent:
         plotting_prompt["Instructions"] |= {
             "Plotting code guideline": prompt_guideline,
         }
+        # Upstream indexed seed_nodes[0..2]; with multi_seed_eval.num_seeds=2 that raised "list index out of range"
+        # and the aggregate was never made. The data file is whatever the script saved, not always experiment_data.npy.
         plotting_prompt["Instructions"] |= {
-            "Plotting code reference": (
-                "plotting code 1:\n" + seed_nodes[0].plot_code + "\n\n"
-                "plotting code 2:\n" + seed_nodes[1].plot_code + "\n\n"
-                "plotting code 3:\n" + seed_nodes[2].plot_code + "\n\n"
+            "Plotting code reference": "".join(
+                f"plotting code {i}:\n{n.plot_code or ''}\n\n" for i, n in enumerate(seed_nodes, start=1)
             ),
-            "Experiment Data Path": (
-                f"{seed_nodes[0].exp_results_dir}/experiment_data.npy\n"
-                f"{seed_nodes[1].exp_results_dir}/experiment_data.npy\n"
-                f"{seed_nodes[2].exp_results_dir}/experiment_data.npy\n"
-            ),
+            "Experiment Data Path": "".join(f"{path}\n" for n in seed_nodes for path in seed_data_paths(n)),
         }
         plan, code = self.plan_and_code_query(plotting_prompt)
 

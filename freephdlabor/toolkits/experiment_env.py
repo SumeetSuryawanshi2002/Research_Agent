@@ -152,6 +152,14 @@ def environment_prompt() -> Dict[str, str]:
             + " (GLUE tasks are configs: `load_dataset('nyu-mll/glue', 'sst2')`). Print `ds.column_names` before using "
             "columns; they differ between datasets (CIFAR-10 has `img` and `label`)."
         )
+        lines["HuggingFace image datasets"] = (
+            "An image column (CIFAR-10 `img`, MNIST `image`) holds PIL images. Do NOT call `set_format('torch')` or "
+            "`with_format('torch')` on it and do not index a batch dict as if it were one image: that gives lists, "
+            "`KeyError: 'img'` or `pic should be PIL Image`. For a small subset, convert once and train on tensors: "
+            "`x = torch.tensor(np.stack([np.array(im) for im in ds['img']])).permute(0, 3, 1, 2).float() / 255` and "
+            "`y = torch.tensor(ds['label'])`, then use `TensorDataset(x, y)`; normalise and augment on the tensors. "
+            "This is also much faster than transforming each PIL image in `__getitem__`."
+        )
     return lines
 
 

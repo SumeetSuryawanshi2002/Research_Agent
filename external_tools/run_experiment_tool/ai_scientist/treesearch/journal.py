@@ -2,7 +2,7 @@ from __future__ import annotations
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Literal, Optional
+from typing import Dict, List, Literal, Optional
 import copy
 import os
 import json
@@ -437,6 +437,19 @@ class Journal:
         if all(n.metric is None or n.metric.value is None for n in nodes):
             return nodes[-1]
 
+        # Seed runs are never candidates (see the prompt below). The answer is asked ~8 times per stage for the same
+        # candidates and came back different between calls, so the seed runs and the final report could stand on
+        # different nodes. Ask once per set of candidates.
+        candidates = [n for n in nodes if not n.is_seed_node]
+        if len(candidates) == 1:
+            return candidates[0]
+        cache_key = tuple(n.id for n in candidates)
+        cached = getattr(self, "_best_node_cache", None)
+        if cached and cached[0] == cache_key:
+            found = next((n for n in nodes if n.id == cached[1]), None)
+            if found is not None:
+                return found
+
         # Create evaluation prompt for LLM
         prompt = {
             "Introduction": (
@@ -490,15 +503,18 @@ class Journal:
                     f"Selected node {selected_node.id} as best implementation"
                 )
                 logger.warning(f"Reasoning: {selection['reasoning']}")
+                self._best_node_cache = (cache_key, selected_node.id)
                 return selected_node
             else:
                 logger.warning("Falling back to metric-based selection")
-                return max(nodes, key=lambda n: n.metric)
+                fallback = max(candidates, key=lambda n: n.metric)
+                self._best_node_cache = (cache_key, fallback.id)
+                return fallback
 
         except Exception as e:
             logger.error(f"Error in LLM selection process: {e}")
             logger.warning("Falling back to metric-based selection")
-            return max(nodes, key=lambda n: n.metric)
+            return max(candidates, key=lambda n: n.metric)
 
     def generate_summary(self, include_code: bool = False) -> str:
         """Generate a summary of the research progress using LLM, including both successes and failures."""

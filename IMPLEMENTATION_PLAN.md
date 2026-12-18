@@ -594,3 +594,56 @@ The user's words no longer depend on a model copying them (`freephdlabor/user_ta
 4. An `end_stage=N` in the task overrides the agent's argument; contradictory values are ignored.
 Instructions sent from the panel during a run are not recorded; they still reach only the agent that reads them.
 Tests: `tests/test_user_task_passthrough.py`.
+
+### Eleventh run (2026-12-18 10:40, label-smoothing task with explicit settings)
+
+The settings reached the agents and the code writer, and `end_stage=1` was applied. Both launches trained all 8
+models (best attempt: 64.8-67.2 % accuracy, ECE 0.014-0.121), and both were reported as failures. Causes:
+
+1. `NameError: name 'client' is not defined` in `log_summarization.annotate_history`, a leftover of commit ebde522.
+   The line runs only for an attempt that has a parent, so no earlier run reached it. The runner exited with code 1
+   after the experiments had finished.
+2. Behind it: with `end_stage=1` the runner wrote `null` to `research_summary.json`, which the tool cannot read, and
+   the final-figures step then failed on the same files and asked a proprietary default model for the script.
+3. The plot analysis failed on every image message (`list + str` in the JSON fallback), so the best attempt was
+   never marked as good and the seed runs were made from a worse one.
+4. Seed aggregation indexed a third seed; the config runs two.
+5. One experiment process died after 45 minutes: it had inherited `DISPLAY` from `ssh -X`.
+6. After the crash the experimentation agent launched the same idea again (two more hours) and wrote "the
+   experiment failed" in the same code block, before that launch had started.
+7. The best attempt was chosen by a model call on every request, and the choice changed between calls.
+
+Changes:
+- Report: the plan history uses the report client and can no longer stop the report. Each stage summary is built
+  from the journal (`stage_record`: best attempt, its seed runs, last 4000 characters of its output); the model's
+  prose is added when it answers. `write_summaries` always writes the four files; a run that ends early gets the
+  last stage's record as `research_summary.json`. Report requests are retried three times, not without limit.
+- Final figures: runs with the report model, two reflection rounds, cannot fail the run; `figures/` is filled with
+  the best attempt's own plots when the script draws nothing.
+- Invented figures: in the check with a real model, `qwen3:4b-instruct` wrote a figures script with 9 plots for a
+  run that had recorded one accuracy curve: accuracies typed into the script ("realistic values"), `linspace` loss
+  curves, a ROC curve from random numbers. This step had never been reached on the node. `invented_data` now
+  refuses such a script before it runs (random data, result numbers written as literals, generated curves, no file
+  read) and tells the model why; the prompt no longer allows copying numbers into the script. The check is strict:
+  a script refused by mistake only means that the experiment's own plots are used.
+- Runner: image messages in the JSON fallback, any number of seeds, `MPLBACKEND=Agg` and no `DISPLAY` for
+  experiment code, best attempt chosen once per set of candidates and never among seed runs, 60 s instead of 10 s
+  for an experiment process to start.
+- Tool: a launch of an idea that already ran to an end returns the earlier result. The success result is compact
+  (numbers, script output, seed runs, absolute paths) instead of whole summaries. A crash after working attempts
+  says that their results are on disk.
+- Agent: a `final_answer` in the same step as `RunExperimentTool` is rejected, so the result is read first.
+- Code-writer hint for HuggingFace image datasets (the second launch failed three drafts on `'img'` handling).
+
+Tests: `tests/test_eleventh_run_fixes.py`, and `tests/test_runner_end_to_end.py`, which starts the real runner
+through the tool against a scripted model server (`tests/scripted_model_server.py`) and follows one experiment from
+draft to tool result, once with a report model that refuses every request. Against commit 40602e7 that test fails
+with the run's `NameError`. The report, the best-attempt choice and the figures script were also run with a real
+local model (Ollama `qwen3:4b-instruct`, CPU: 7 minutes for the report, 25 for the figures script). Both heavy
+tests need the runner's packages (`black`, `pypdf`, `torch`, `matplotlib`) and are skipped without them; on Windows
+they also need a short folder in `FREEPHDLABOR_E2E_DIR`, because the runner's result paths exceed 260 characters
+under pytest's temporary folder.
+
+Not changed: GPUs 4-7 were almost full during the run (117 MB free on one card, out-of-memory warnings), because
+the private Ollama keeps its models loaded there while experiments train on the same cards. A seed run repeats a
+script that already loops over the task's seeds (about 25 minutes extra in this run).

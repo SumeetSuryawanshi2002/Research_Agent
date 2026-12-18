@@ -145,6 +145,12 @@ class Interpreter:
         for key, value in self.env_vars.items():
             os.environ[key] = value
 
+        # Experiment scripts only save figures. With an inherited DISPLAY (ssh -X into the screen session)
+        # matplotlib opened an X connection, and when that SSH session ended the child was killed after 45 min of
+        # training ("X connection to localhost:11.0 broken").
+        os.environ["MPLBACKEND"] = "Agg"
+        os.environ.pop("DISPLAY", None)
+
         os.chdir(str(self.working_dir))
 
         # this seems to only  benecessary because we're exec'ing code from a string,
@@ -267,8 +273,9 @@ class Interpreter:
         self.code_inq.put(code)
 
         # wait for child to actually start execution (we don't want interrupt child setup)
+        # (10 s upstream: too short for a freshly spawned interpreter on a loaded machine)
         try:
-            state = self.event_outq.get(timeout=10)
+            state = self.event_outq.get(timeout=60)
         except queue.Empty:
             msg = "REPL child process failed to start execution"
             logger.critical(msg)

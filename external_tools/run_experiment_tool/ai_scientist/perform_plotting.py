@@ -1,4 +1,5 @@
 import argparse
+import ast
 import json
 import os
 import re
@@ -26,10 +27,10 @@ Your job is to produce ONE Python script that fully aggregates and visualizes th
 Key points:
 1) Combine or replicate relevant existing plotting code, referencing how data was originally generated (from code references) to ensure correctness.
 2) Create a complete set of final scientific plots, stored in 'figures/' only (since only those are used in the final paper).
-3) Make sure to use existing .npy data for analysis; do NOT hallucinate data. If single numeric results are needed, these may be copied from the JSON summaries.
+3) Every plotted value must be read by the script from the existing .npy files. Never write result numbers into the script and never generate data (no random numbers, no made-up curves): such a script is rejected and not run.
 4) Only create plots where the data is best presented as a figure and not as a table. E.g. don't use bar plots if the data is hard to visually compare.
 5) The final aggregator script must be in triple backticks and stand alone so it can be dropped into a codebase and run.
-6) If there are plots based on synthetic data, include them in the appendix.
+6) A summary that is empty belongs to a stage that was not run: make no figure for it. Fewer figures from real data are better than more figures.
 
 Implement best practices:
 - Do not produce extraneous or irrelevant plots.
@@ -96,12 +97,87 @@ def extract_code_snippet(text: str) -> str:
     return matches[0].strip() if matches else text.strip()
 
 
+def _dotted(node) -> str:
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+    return ".".join(reversed(parts))
+
+
+def _number(node):
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        node = node.operand
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+        return node.value
+    return None
+
+
+def _written_numbers(node) -> bool:
+    """A literal list, tuple or dict of three or more numbers, at least one of them not a whole number."""
+    if isinstance(node, ast.Call) and node.args and _dotted(node.func).split(".")[-1] in {"array", "asarray", "Series"}:
+        node = node.args[0]
+    if isinstance(node, (ast.List, ast.Tuple)):
+        values = [_number(e) for e in node.elts]
+    elif isinstance(node, ast.Dict):
+        values = [_number(v) for v in node.values]
+    else:
+        return False
+    return len(values) >= 3 and all(v is not None for v in values) and any(float(v) != int(v) for v in values)
+
+
+def invented_data(code: str) -> list:
+    """Reasons to refuse an aggregator script because it would plot numbers that no experiment produced.
+
+    A small model asked for "publishable figures" wrote `accuracy_values = [0.65, 0.72, 0.78, 0.55]  # realistic
+    values`, random ROC curves and linspace loss curves next to the one plot it had data for. The check is strict
+    on purpose: a script refused by mistake only means that the experiment's own plots are used.
+    """
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []  # it fails when run, and the error goes back to the model
+    reasons, reads_files = [], False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            name = _dotted(node.func)
+            parts = name.split(".")
+            if parts[-1] in {"load", "loadtxt", "read_csv", "read_json", "open", "imread"}:
+                reads_files = True
+            if "random" in parts and parts[-1] != "seed":
+                reasons.append(f"line {node.lineno}: `{name}(...)` generates random data")
+        value = getattr(node, "value", None) if isinstance(node, (ast.Assign, ast.AnnAssign)) else None
+        if value is None:
+            continue
+        if _written_numbers(value):
+            reasons.append(f"line {node.lineno}: result numbers are written into the script")
+        elif isinstance(value, ast.Call) and _dotted(value.func).split(".")[-1] in {"linspace", "logspace", "arange"}:
+            numbers = [_number(a) for a in value.args]
+            if any(n is not None and float(n) != int(n) for n in numbers):
+                reasons.append(f"line {node.lineno}: a curve is generated with `{_dotted(value.func)}` instead of loaded")
+    if not reads_files:
+        reasons.append("the script reads no result file")
+    return reasons[:8]
+
+
 def run_aggregator_script(
     aggregator_code, aggregator_script_path, base_folder, script_name
 ):
     if not aggregator_code.strip():
         print("No aggregator code was provided. Skipping aggregator script run.")
         return ""
+    reasons = invented_data(aggregator_code)
+    if reasons:
+        message = (
+            "SCRIPT REJECTED, NOT RUN. It would plot numbers that no experiment produced:\n- "
+            + "\n- ".join(reasons)
+            + "\nEvery plotted value must be read from the .npy files named in the summaries. Remove every plot "
+            "that has no data file; one figure from real data is enough."
+        )
+        print(message)
+        return message
     with open(aggregator_script_path, "w") as f:
         f.write(aggregator_code)
 
@@ -131,6 +207,48 @@ def run_aggregator_script(
         print(e)
 
     return aggregator_out
+
+
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".pdf", ".svg")
+
+
+def ensure_figures(base_folder: str) -> int:
+    """Make sure `figures/` holds the plots of the best attempt; returns the number of image files in it.
+
+    The writeup agents read `figures/`. The LLM-written aggregator may fail or draw nothing, so the plots the
+    experiment itself saved are copied there when the folder would otherwise be empty.
+    """
+    figures_dir = os.path.join(base_folder, "figures")
+    os.makedirs(figures_dir, exist_ok=True)
+    present = [f for f in os.listdir(figures_dir) if f.lower().endswith(IMAGE_SUFFIXES)]
+    if present:
+        return len(present)
+    try:
+        with open(os.path.join(base_folder, "logs", "0-run", "research_summary.json"), "r") as fh:
+            summary = json.load(fh)
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(summary, dict):
+        return 0
+    nodes = [summary.get("best node"), summary.get("aggregated results of nodes with different seeds")]
+    copied = 0
+    for node in nodes:
+        for path in (node or {}).get("plot_paths") or []:
+            if os.path.isfile(path) and path.lower().endswith(IMAGE_SUFFIXES):
+                shutil.copy2(path, os.path.join(figures_dir, os.path.basename(path)))
+                copied += 1
+    print(f"Copied {copied} plot(s) of the best attempt to {figures_dir}")
+    script_path = os.path.join(base_folder, "auto_plot_aggregator.py")
+    plot_code = (summary.get("best node") or {}).get("plot_code")
+    if copied and plot_code:
+        # The writeup agents read this file to learn how the figures were made. A script left here drew nothing.
+        with open(script_path, "w") as fh:
+            fh.write(
+                "# No aggregated figures were produced for this run. The files in figures/ are the plots of the best\n"
+                "# attempt, copied as they are. This is the plotting code of that attempt, which drew them.\n\n"
+                + plot_code
+            )
+    return copied
 
 
 def aggregate_plots(
@@ -237,7 +355,8 @@ If you believe you are done, simply say: "I am done". Otherwise, please provide 
             print("LLM indicated it is done with reflections. Exiting reflection loop.")
             break
 
-        aggregator_new_code = extract_code_snippet(reflection_response)
+        # Without a code block the answer is prose ("I am done" after a rejected script): nothing to run.
+        aggregator_new_code = extract_code_snippet(reflection_response) if "```" in reflection_response else ""
 
         # If new code is provided and differs, run again
         if (

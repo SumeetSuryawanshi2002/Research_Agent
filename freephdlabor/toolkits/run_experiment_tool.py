@@ -74,7 +74,80 @@ class RunExperimentTool(Tool):
         self.ai_scientist_path = os.path.join(repo_root, "external_tools", "run_experiment_tool")
         # Convert workspace_dir to absolute path immediately to avoid issues when working directory changes
         self.workspace_dir = os.path.abspath(workspace_dir) if workspace_dir else None
-    
+        # Results of launches that ran to an end in this process, by idea: such a launch is never repeated.
+        self._finished = {}
+        # True from a call until the agent's step ends (ExperimentationAgent resets it). Lets the agent refuse a
+        # final_answer that was written in the same code block, i.e. before the result was known.
+        self.called_this_step = False
+
+    # Outcomes that a second launch with the same idea cannot change. A missing package can be installed, so
+    # "preflight_failed" and "environment_failure" stay repeatable.
+    _FINAL_FAILURES = ("runner_crash", "no_working_experiment")
+
+    @staticmethod
+    def _fingerprint(idea_json):
+        import hashlib
+        try:
+            parsed = json.loads(idea_json) if isinstance(idea_json, str) else idea_json
+            if isinstance(parsed, list) and parsed:
+                parsed = parsed[0]
+            text = json.dumps(parsed, sort_keys=True, default=str)
+        except (TypeError, ValueError):
+            text = str(idea_json)
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _absolute(path, roots):
+        """The runner records paths relative to its own folders; an agent needs one it can open as it is."""
+        if not isinstance(path, str) or os.path.isabs(path):
+            return path
+        for root in roots:
+            candidate = os.path.join(root, path)
+            if os.path.exists(candidate):
+                return os.path.abspath(candidate)
+        return path
+
+    @classmethod
+    def _brief(cls, node, output_chars=4000, roots=()):
+        """The parts of a node record an agent needs to report results; code stays in the files."""
+        if not isinstance(node, dict):
+            return None
+        keep = ("metric", "analysis", "vlm_feedback_summary", "plot_paths", "exp_results_dir", "exp_results_npy_files")
+        brief = {k: node[k] for k in keep if node.get(k)}
+        for key in ("plot_paths", "exp_results_npy_files"):
+            if isinstance(brief.get(key), list):
+                brief[key] = [cls._absolute(p, roots) for p in brief[key]]
+        if "exp_results_dir" in brief:
+            brief["exp_results_dir"] = cls._absolute(brief["exp_results_dir"], roots)
+        if node.get("plot_analyses"):
+            brief["plot_analyses"] = [a.get("analysis") for a in node["plot_analyses"] if isinstance(a, dict)]
+        if node.get("output_tail"):
+            brief["script_output"] = node["output_tail"][-output_chars:]
+        return brief
+
+    def forward(self, idea_json: str, code_model: str = None,
+                feedback_model: str = None, vlm_model: str = None,
+                report_model: str = None, end_stage: int = None) -> str:
+        """Run the experiment once per idea; a launch that ran to an end is answered from memory."""
+        self.called_this_step = True
+        key = self._fingerprint(idea_json)
+        if key in self._finished:
+            earlier = dict(self._finished[key])
+            earlier["repeat_call"] = (
+                "NOT launched again: this idea already ran to an end in this session and the result below is that "
+                "run's result. Running it again cannot change it. Write your final_answer from this result."
+            )
+            print("🎯 RunExperimentTool: this idea already ran; returning the earlier result without launching")
+            return json.dumps(earlier)
+        result = self._launch(idea_json, code_model, feedback_model, vlm_model, report_model, end_stage)
+        try:
+            parsed = json.loads(result)
+        except (TypeError, ValueError):
+            return result
+        if parsed.get("status") == "success" or parsed.get("failure_kind") in self._FINAL_FAILURES:
+            self._finished[key] = parsed
+        return result
+
     def _get_python_executable(self):
         """
         Auto-detect the correct Python executable based on the current environment.
@@ -163,9 +236,8 @@ class RunExperimentTool(Tool):
         pump.join(timeout=5)
         return proc.returncode, list(tail)
 
-    def forward(self, idea_json: str, code_model: str = None, 
-                feedback_model: str = None, vlm_model: str = None,
-                report_model: str = None, end_stage: int = None) -> str:
+    def _launch(self, idea_json, code_model=None, feedback_model=None, vlm_model=None,
+                report_model=None, end_stage=None) -> str:
         """
         Executes the AI-Scientist-v2 workflow for a given research idea.
         
@@ -362,6 +434,8 @@ class RunExperimentTool(Tool):
                 "--skip_writeup",  # Skip writeup stage to avoid LaTeX failures
                 "--skip_review",   # Skip review stage since no writeup is generated
                 "--end_stage", str(end_stage),  # ADD THIS LINE
+                # Upstream defaults this to a proprietary model, which has no client in this fork.
+                "--model_agg_plots", report_model,
             ]
             
             # Pass environment variables to subprocess
@@ -369,6 +443,10 @@ class RunExperimentTool(Tool):
             # The tree search writes here when every attempt dies on the same missing module, then stops.
             env_failure_file = os.path.join(run_dir, "environment_failure.json")
             env["FREEPHDLABOR_ENV_FAILURE_FILE"] = env_failure_file
+            # Figures are only saved. An inherited DISPLAY (ssh -X) made matplotlib open an X connection that
+            # killed the experiment process when the SSH session ended.
+            env["MPLBACKEND"] = "Agg"
+            env.pop("DISPLAY", None)
             
             # Create log directory in workspace if available
             log_dir = None
@@ -423,6 +501,8 @@ class RunExperimentTool(Tool):
                     ),
                     "error": error_line[:500],
                     "stderr_tail": stderr_tail[-25:],
+                    "attempts": attempts,
+                    "working_attempts": working,
                     "results_directory": run_dir,
                     "log_directory": log_dir,
                     "command": " ".join(cmd),
@@ -431,6 +511,12 @@ class RunExperimentTool(Tool):
                         "failed experiment. Do not re-run with the same inputs; report the error line in your final answer. "
                         "The research idea is not the problem: do not propose a different one, and do not guess at causes "
                         "the error line does not state."
+                        + (
+                            f" {working} attempt(s) finished before the crash: their scripts, metrics and plots are in "
+                            "the journal.json files and experiment_results folders under results_directory. Say so in "
+                            "your final answer; do not state that there are no results."
+                            if working else ""
+                        )
                     ),
                 })
 
@@ -503,14 +589,39 @@ class RunExperimentTool(Tool):
 
             with open(summary_path, "r") as f:
                 research_summary = json.load(f)
+            if not isinstance(research_summary, dict) or "best node" not in research_summary:
+                # A run limited with end_stage wrote `null` here before the runner filled it from the last stage.
+                research_summary = {}
+                for name in ("baseline_summary.json", "draft_summary.json"):
+                    try:
+                        with open(os.path.join(logs_dir, latest_run, name), "r") as f:
+                            candidate = json.load(f)
+                    except (OSError, ValueError):
+                        continue
+                    if isinstance(candidate, dict) and "best node" in candidate:
+                        research_summary = candidate
+                        break
+            best_node = research_summary.get("best node")
+            if not isinstance(best_node, dict):
+                return json.dumps({
+                    "status": "failure",
+                    "failure_kind": "no_summary",
+                    "summary": (
+                        f"The tree search finished ({working} working of {attempts} attempts) but wrote no summary of "
+                        "the best attempt. The results themselves are on disk."
+                    ),
+                    "attempts": attempts,
+                    "working_attempts": working,
+                    "results_directory": exp_dir,
+                    "log_directory": log_dir,
+                    "recommendation": (
+                        "Do not re-run. Report this in your final answer and name the results directory: scripts, "
+                        "metrics and plots are in its journal.json files and experiment_results folders."
+                    ),
+                })
 
-            # Find best code and save it
-            best_code = None
-            if "aggregated results of nodes with different seeds" in research_summary and \
-               "code" in research_summary["aggregated results of nodes with different seeds"]:
-                best_code = research_summary["aggregated results of nodes with different seeds"]["code"]
-            elif "best node" in research_summary and "code" in research_summary["best node"]:
-                best_code = research_summary["best node"]["code"]
+            # The script that the results stand on (the aggregation node only holds a placeholder)
+            best_code = best_node.get("code")
 
             best_code_path = None
             if best_code:
@@ -558,13 +669,44 @@ class RunExperimentTool(Tool):
                     f.write(f"Run directory: {run_dir}\n")
                     f.write(f"Results are accessible within workspace\n")
 
+            # Code and plotting code stay in the files: the full summary is tens of thousands of characters and
+            # would fill the agent's context.
+            run_log_dir = os.path.join(exp_dir, "logs", latest_run)
+            skip = {"best node", "best node with different seeds", "aggregated results of nodes with different seeds",
+                    "stage", "attempts", "working_attempts", "note"}
+            stage_summary = {k: v for k, v in research_summary.items() if k not in skip}
+            seeds = research_summary.get("best node with different seeds") or []
+            roots = (run_dir, run_log_dir, exp_dir)
             return json.dumps({
                 "status": "success",
+                "summary": (
+                    f"The experiment ran: {working} working of {attempts} attempts in stage "
+                    f"{research_summary.get('stage', 'unknown')}. Results are below and in the files listed."
+                ),
+                "stage": research_summary.get("stage"),
+                "attempts": attempts,
+                "working_attempts": working,
+                "best_result": self._brief(best_node, roots=roots),
+                "seed_runs": [
+                    {k: v for k, v in (self._brief(n, output_chars=1500, roots=roots) or {}).items()
+                     if k in ("metric", "script_output", "exp_results_dir")}
+                    for n in seeds
+                ],
+                "stage_summary": stage_summary or None,
                 "results_directory": exp_dir,
                 "log_directory": log_dir,
-                "summary": research_summary,
-                "best_code_path": best_code_path
-            })
+                "best_code_path": best_code_path,
+                "summary_files": [
+                    os.path.join(run_log_dir, n) for n in
+                    ("research_summary.json", "draft_summary.json", "baseline_summary.json", "ablation_summary.json")
+                    if os.path.exists(os.path.join(run_log_dir, n))
+                ],
+                "next_step": (
+                    "Do not call RunExperimentTool again. In a new step, write your final_answer from best_result: "
+                    "quote the numbers in script_output and metric exactly, name the plot files, and give "
+                    "results_directory and best_code_path. If the numbers look implausible, say so; do not correct them."
+                ),
+            }, default=str)
 
         except Exception as e:
             python_executable = self._get_python_executable()

@@ -114,10 +114,14 @@ def _json_fallback(messages: list[dict[str, Any]], func_spec: FunctionSpec, filt
         f"{json.dumps(schema)}"
     )
     fallback_messages = [dict(m) for m in messages]
-    fallback_messages[-1] = {
-        "role": fallback_messages[-1]["role"],
-        "content": (fallback_messages[-1].get("content") or "") + instruction,
-    }
+    content = fallback_messages[-1].get("content") or ""
+    if isinstance(content, list):
+        # A message with images is a list of parts. Adding a string to it raised TypeError, so every plot analysis
+        # that needed this fallback failed and its node was dropped from the working attempts.
+        content = list(content) + [{"type": "text", "text": instruction}]
+    else:
+        content = content + instruction
+    fallback_messages[-1] = {"role": fallback_messages[-1]["role"], "content": content}
     kwargs = {k: v for k, v in filtered_kwargs.items() if k not in ("tools", "tool_choice")}
     last_error: Exception | None = None
     for attempt in range(2):

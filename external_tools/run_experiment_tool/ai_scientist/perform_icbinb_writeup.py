@@ -720,7 +720,12 @@ def filter_experiment_summaries(exp_summaries, step_name):
 
     filtered_summaries = {}
     for stage_name in exp_summaries.keys():
-        if stage_name in {"BASELINE_SUMMARY", "RESEARCH_SUMMARY"}:
+        # A run that stopped before a stage leaves `null` (or a note) in that stage's file.
+        if stage_name in {"BASELINE_SUMMARY", "RESEARCH_SUMMARY"} and not isinstance(exp_summaries[stage_name], dict):
+            filtered_summaries[stage_name] = {}
+        elif stage_name == "ABLATION_SUMMARY" and not isinstance(exp_summaries[stage_name], list):
+            filtered_summaries[stage_name] = {}
+        elif stage_name in {"BASELINE_SUMMARY", "RESEARCH_SUMMARY"}:
             filtered_summaries[stage_name] = {}
             for key in exp_summaries[stage_name].keys():
                 if key in {"best node"}:
@@ -733,6 +738,8 @@ def filter_experiment_summaries(exp_summaries, step_name):
         elif stage_name == "ABLATION_SUMMARY" and step_name == "plot_aggregation":
             filtered_summaries[stage_name] = {}
             for ablation_summary in exp_summaries[stage_name]:
+                if not isinstance(ablation_summary, dict) or "ablation_name" not in ablation_summary:
+                    continue
                 filtered_summaries[stage_name][ablation_summary["ablation_name"]] = {}
                 for node_key in ablation_summary.keys():
                     if node_key in node_keys_to_keep:

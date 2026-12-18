@@ -17,6 +17,19 @@ from ..toolkits.general_tools.file_editing.file_editing_tools import (
 from ..prompts.experimentation_instructions import get_experimentation_system_prompt
 
 
+def answer_written_after_result(final_answer, memory, agent=None):
+    """final_answer check: the answer must come in a later step than the RunExperimentTool call it reports on."""
+    tool = (getattr(agent, "tools", None) or {}).get("RunExperimentTool")
+    if tool is not None and getattr(tool, "called_this_step", False):
+        raise ValueError(
+            "final_answer was called in the same code block as RunExperimentTool, so it was written before the "
+            "result was known. It was NOT accepted. The tool's result is printed above: read it, then call "
+            "final_answer alone in your next step and report what that result says. Do not call RunExperimentTool "
+            "again; a repeated call returns the same result."
+        )
+    return True
+
+
 class ExperimentationAgent(BaseResearchAgent):
     """
     An agent specialized in running experiments and analyzing results.
@@ -83,6 +96,17 @@ class ExperimentationAgent(BaseResearchAgent):
             managed_agents=None  # ExperimentationAgent typically doesn't manage other agents
         )
         
+        # The eleventh V100 run put RunExperimentTool and final_answer in one code block: the answer ("the experiment
+        # failed") was written before the second, two-hour launch had even started. Refuse such an answer, and clear
+        # the tool's flag when a step ends.
+        run_tool = next(t for t in tools if isinstance(t, RunExperimentTool))
+
+        def _step_ended(memory_step, agent=None):
+            run_tool.called_this_step = False
+
+        kwargs["step_callbacks"] = list(kwargs.get("step_callbacks") or []) + [_step_ended]
+        kwargs["final_answer_checks"] = list(kwargs.get("final_answer_checks") or []) + [answer_written_after_result]
+
         # Initialize BaseResearchAgent with specialized tools
         super().__init__(
             model=model,  # Pass original model, BaseResearchAgent will handle logging

@@ -94,6 +94,8 @@ AVAILABLE_LLMS = [
         openai.InternalServerError,
         *_ANTHROPIC_RETRY,
     ),
+    # Upstream retried without limit: one stalled local server would have kept the runner waiting forever.
+    max_tries=3,
 )
 @track_token_usage
 def get_batch_responses_from_llm(
@@ -243,6 +245,8 @@ def make_llm_call(client, model, temperature, system_message, prompt):
         openai.InternalServerError,
         *_ANTHROPIC_RETRY,
     ),
+    # Upstream retried without limit: one stalled local server would have kept the runner waiting forever.
+    max_tries=3,
 )
 def get_response_from_llm(
     prompt,

@@ -17,7 +17,7 @@ from ai_scientist.treesearch.bfts_utils import (
     idea_to_markdown,
     edit_bfts_config_file,
 )
-from ai_scientist.perform_plotting import aggregate_plots
+from ai_scientist.perform_plotting import aggregate_plots, ensure_figures
 from ai_scientist.perform_writeup import perform_writeup
 from ai_scientist.perform_icbinb_writeup import (
     perform_writeup as perform_icbinb_writeup,
@@ -269,7 +269,20 @@ if __name__ == "__main__":
             dirs_exist_ok=True,
         )
 
-    aggregate_plots(base_folder=idea_dir, model=args.model_agg_plots)
+    # Final figures are an extra on top of finished experiments: a failure here must not fail the run, and
+    # `figures/` is filled from the experiment's own plots when the LLM-written aggregator produces nothing.
+    try:
+        aggregate_plots(
+            base_folder=idea_dir,
+            model=args.model_agg_plots,
+            n_reflections=2,  # 5 upstream; each round is one more long request to a local model
+        )
+    except Exception as exc:
+        import traceback
+
+        traceback.print_exc()
+        print(f"Plot aggregation failed ({exc}); continuing with the experiment's own plots.")
+    ensure_figures(idea_dir)
 
     # Only cleanup experiment_results if not in debug mode
     if not args.debug:

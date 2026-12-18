@@ -195,6 +195,10 @@ def get_node_log(node):
         for key in keys_to_include
         if key in node_dict and node_dict[key] is not None
     }
+    # What the script printed: usually the table of every run, which the parsed metric does not keep.
+    output = "".join(node_dict.get("_term_out") or [])
+    if output.strip():
+        ret["output_tail"] = output[-OUTPUT_TAIL_CHARS:]
     if "exp_results_dir" in ret:
         original_dir_path = ret["exp_results_dir"]
         # Remove leading path segments before "experiment_results"
@@ -214,6 +218,41 @@ def get_node_log(node):
         else:
             ret["exp_results_npy_files"] = []
     return ret
+
+
+OUTPUT_TAIL_CHARS = 4000
+
+
+def pick_best_node(journal):
+    """The node the stage's results stand on: the one the seed runs were made from, else the journal's choice."""
+    for node in journal.nodes:
+        if not node.is_seed_node and any(c.is_seed_node for c in node.children):
+            return node
+    try:
+        return journal.get_best_node()
+    except Exception as e:  # the choice is an LLM call; a failure there must not lose the results
+        print(f"Best-node selection failed ({e}); taking the latest working attempt.")
+        good = [n for n in journal.nodes if n.is_buggy is False and not n.is_seed_node]
+        return good[-1] if good else None
+
+
+def stage_record(stage_name, journal):
+    """Results of one stage, built from the journal alone (no LLM): best attempt, its seed runs, their aggregate."""
+    working = [n for n in journal.nodes if n.is_buggy is False]
+    record = {"stage": stage_name, "attempts": len(journal.nodes), "working_attempts": len(working)}
+    best_node = pick_best_node(journal)
+    if best_node is None:
+        record["note"] = "No working attempt in this stage."
+        return record
+    children = list(best_node.children)
+    record["best node"] = get_node_log(best_node)
+    record["best node with different seeds"] = [
+        get_node_log(n) for n in children if n.is_seed_node and not n.is_seed_agg_node
+    ]
+    agg_node = next((n for n in children if n.is_seed_node and n.is_seed_agg_node), None)
+    if agg_node is not None:
+        record["aggregated results of nodes with different seeds"] = get_node_log(agg_node)
+    return record
 
 
 def update_summary(
@@ -281,8 +320,13 @@ Ensure the JSON is valid and properly formatted, as it will be automatically par
 
 
 def annotate_history(journal):
+    """Give every node a plan that includes its ancestors' plans. Never raises: on failure the node keeps its own."""
     for node in journal.nodes:
-        if node.parent:
+        if node.parent and node.is_seed_node:
+            # A seed run repeats its parent's script; there is nothing to merge.
+            node.overall_plan = node.parent.overall_plan or node.parent.plan
+        elif node.parent:
+            client, model = report_client()
             max_retries = 3
             retry_count = 0
             while retry_count < max_retries:
@@ -303,8 +347,9 @@ def annotate_history(journal):
                 except Exception as e:
                     retry_count += 1
                     if retry_count == max_retries:
-                        print(f"Failed after {max_retries} attempts. Error: {e}")
-                        raise
+                        print(f"Failed after {max_retries} attempts. Error: {e}. Keeping the node's own plan.")
+                        node.overall_plan = node.plan
+                        break
                     print(
                         f"Error occurred: {e}. Retrying... ({max_retries - retry_count} attempts left)"
                     )
@@ -317,46 +362,30 @@ def overall_summarize(journals):
 
     def process_stage(idx, stage_tuple):
         stage_name, journal = stage_tuple
-        annotate_history(journal)
+        try:
+            annotate_history(journal)
+        except Exception as e:
+            print(f"Plan history for {stage_name} not written: {e}")
         if idx in [1, 2]:
-            best_node = journal.get_best_node()
-            # get multi-seed results and aggregater node
-            child_nodes = best_node.children
-            multi_seed_nodes = [
-                n for n in child_nodes if n.is_seed_node and not n.is_seed_agg_node
-            ]
-            agg_node = None
-            for n in child_nodes:
-                if n.is_seed_node and n.is_seed_agg_node:
-                    agg_node = n
-                    break
-            if agg_node is None:
-                # skip agg node
-                return {
-                    "best node": get_node_log(best_node),
-                    "best node with different seeds": [
-                        get_node_log(n) for n in multi_seed_nodes
-                    ],
-                }
-            else:
-                return {
-                    "best node": get_node_log(best_node),
-                    "best node with different seeds": [
-                        get_node_log(n) for n in multi_seed_nodes
-                    ],
-                    "aggregated results of nodes with different seeds": get_node_log(
-                        agg_node
-                    ),
-                }
+            return stage_record(stage_name, journal)
         elif idx == 3:
             good_leaf_nodes = [
                 n for n in journal.good_nodes if n.is_leaf and n.ablation_name
             ]
             return [get_node_log(n) for n in good_leaf_nodes]
         elif idx == 0:
-            client, model = report_client()
-            summary_json = get_stage_summary(journal, stage_name, model, client)
-            return summary_json
+            # The LLM's prose summary is an extra. The numbers come from the journal, so that a failed or slow
+            # model call cannot turn finished experiments into a failed run (eleventh V100 run).
+            record = stage_record(stage_name, journal)
+            try:
+                client, model = report_client()
+                summary_json = get_stage_summary(journal, stage_name, model, client)
+            except Exception as e:
+                print(f"Stage summary for {stage_name} not written: {e}")
+                summary_json = None
+            if isinstance(summary_json, dict):
+                return {**summary_json, **record}
+            return record
 
     from tqdm import tqdm
 
@@ -376,6 +405,53 @@ def overall_summarize(journals):
         ablation_summary = results[3] if len(results) > 3 else None
 
     return draft_summary, baseline_summary, research_summary, ablation_summary
+
+
+SUMMARY_FILES = ("draft_summary.json", "baseline_summary.json", "research_summary.json", "ablation_summary.json")
+
+
+def complete_summaries(summaries, journals):
+    """Fill the summaries of stages that were not run, so that every reader finds the results.
+
+    A run limited with end_stage=1 has only the first summary; research_summary.json was `null`, which
+    RunExperimentTool and the writeup agents read as "no results". The last stage that ran is copied there.
+    """
+    summaries = list(summaries)
+    names = [name for name, _ in journals]
+    ran = [s for s in summaries if s]
+    if not ran or not names:
+        return summaries
+    last = ran[-1]
+    note = f"The run ended after stage {names[-1]} ({len(names)} of 4 stages)."
+    for i, summary in enumerate(summaries):
+        if summary:
+            continue
+        if i == 2 and isinstance(last, dict):
+            summaries[i] = {**last, "note": note + " These are the results of that last stage."}
+        elif i == 3:
+            summaries[i] = []  # the ablation summary is a list of nodes
+        else:
+            summaries[i] = {"note": note + " This stage was not run; see research_summary.json for the results."}
+    return summaries
+
+
+def write_summaries(journals, log_dir):
+    """Write the four summary files. Falls back to journal-only records when the LLM-backed report fails."""
+    journals = list(journals)
+    try:
+        summaries = overall_summarize(journals)
+    except Exception as e:
+        print(f"Report generation failed ({e}); writing the results from the journals only.")
+        summaries = [stage_record(name, journal) for name, journal in journals[:3]]
+        summaries += [None] * (4 - len(summaries))
+    summaries = complete_summaries(summaries, journals)
+    paths = []
+    for name, summary in zip(SUMMARY_FILES, summaries):
+        path = os.path.join(str(log_dir), name)
+        with open(path, "w") as fh:
+            json.dump(summary, fh, indent=2, default=str)
+        paths.append(path)
+    return paths
 
 
 if __name__ == "__main__":
