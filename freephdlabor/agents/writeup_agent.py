@@ -22,6 +22,7 @@ from smolagents.memory import ActionStep, MemoryStep
 
 # CORE LaTeX WORKFLOW TOOLS:
 from ..toolkits.writeup.latex_generator_tool import LaTeXGeneratorTool
+from ..toolkits.writeup.latex_content_verification_tool import MIN_CONTENT_CHARS
 from ..toolkits.writeup.latex_reflection_tool import LaTeXReflectionTool
 from ..toolkits.writeup.latex_compiler_tool import LaTeXCompilerTool
 from ..toolkits.writeup.latex_content_verification_tool import LaTeXContentVerificationTool
@@ -239,7 +240,22 @@ class WriteupAgent(BaseResearchAgent):
             lines.append(f"- Quality checks: NOT passed after {self._answer_refusals} attempts. Last reason: {reason}")
         else:
             lines.append("- Quality checks: passed")
-        if ready and not self._last_refusal:
+        from ..paper_workspace import paper_number_check
+        try:
+            unchecked = paper_number_check(self.workspace_dir)
+        except Exception:
+            unchecked = None
+        if unchecked:
+            listed = "; ".join(f"{name}: {', '.join(numbers[:8])}" for name, numbers in unchecked.items())
+            lines.append("- Numbers in the paper that are NOT in the experiment's output: " + listed[:600])
+        elif unchecked is not None and "tex" in paper:
+            lines.append("- Numbers: every decimal number and percentage in the sections is in the experiment's output")
+        if ready and not self._last_refusal and unchecked:
+            lines.append(
+                "- Verdict: PAPER READY, EXCEPT FOR THE NUMBERS LISTED ABOVE. They may be invented. Name them in "
+                "the task you give reviewer_agent, and in your final answer."
+            )
+        elif ready and not self._last_refusal:
             lines.append("- Verdict: PAPER READY")
         elif ready:
             lines.append("- Verdict: A PDF EXISTS BUT DID NOT PASS THE QUALITY CHECKS; say so in your final answer.")
@@ -436,14 +452,15 @@ class WriteupAgent(BaseResearchAgent):
             
             # Content quality issues
             if not content_quality.get("has_figures", True):
-                print(f"• Missing figures (found: {content_quality.get('figure_count', 0)}, need: 3-5)")
+                print(f"• Missing figures (found: {content_quality.get('figure_count', 0)}; the results section "
+                      f"gets the experiment's figures when latex_generator_tool writes it)")
             if not content_quality.get("has_citations", True):
                 print(f"• Missing citations (found: {content_quality.get('citation_count', 0)})")
             
             # Length requirement
             total_chars = section_analysis.get("total_content_chars", 0)
-            if total_chars < 15000:
-                print(f"• Content too short: {total_chars} chars (need: >15,000 chars)")
+            if total_chars < MIN_CONTENT_CHARS:
+                print(f"• Content too short: {total_chars} chars (need: >{MIN_CONTENT_CHARS:,} chars)")
             
             # Specific recommendations
             if recommendations:
@@ -461,8 +478,8 @@ class WriteupAgent(BaseResearchAgent):
 CRITICAL ISSUES FOUND:
 - Files missing: {not file_checks.get('pdf_exists', True) or not file_checks.get('bib_exists', True)}
 - Sections incomplete: {sum(1 for s, a in section_analysis.items() if isinstance(a, dict) and (not a.get('found', True) or not a.get('has_substantial_content', True)))} sections need work
-- Content length: {total_chars}/15000+ characters required
-- Figures missing: {content_quality.get('figure_count', 0)}/3-5 required
+- Content length: {total_chars} characters ({MIN_CONTENT_CHARS:,} required)
+- Figures in the paper: {content_quality.get('figure_count', 0)} (the experiment's own figures are required, none may be invented)
 - Citations missing: {content_quality.get('citation_count', 0)} found
 
 Please fix these issues using your available tools and try again."""

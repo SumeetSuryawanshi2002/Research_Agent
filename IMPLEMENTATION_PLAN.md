@@ -761,3 +761,91 @@ accuracy, ECE 0.12, 21 entries"; the status block said 12 entries, the experimen
 0.192), and about half of the 12 bibliography entries are off topic because the model searched generic topics
 ("neural network training", "classification accuracy") that its instructions tell it not to use. A failed
 compilation returns the whole pdflatex log to the agent (25,000 to 30,000 input tokens per step).
+
+### Thirteenth run, second pass over the log (2026-12-21)
+
+The same log read again after the compilation fix, for what would spoil the next run. Three findings changed
+code; the rest is listed at the end.
+
+1. The paper was not written from the experiment. The writeup agent passed `latex_generator_tool` two to four
+   qualitative sentences per section, and the tool showed its model nothing else: no table of results, no
+   script, no figures (it scanned `paper_workspace/figures`, which nothing creates; the plots are in
+   `paper_workspace/experiment_data/figures`), and no citation keys (`references.bib` was read once, in the
+   tool's constructor, an hour before the file existed). From that it wrote a 4,200-character methods and a
+   3,000-character results section. All citations in the first compilation were undefined (`he2016deep`,
+   `guo2017calibration`, ...). The checker that decides "PAPER READY" was wrong in the other direction: it looked
+   for `\title` (the template uses `\icmltitle`), resolved figures and `references.bib` from the workspace root
+   instead of the folder of `final_paper.tex`, demanded three figures and 15,000 characters whatever the
+   experiment produced, and did not recognise a "Methodology" heading. A correct paper could not pass it.
+2. Prompts reached the context limit: 32,126, 31,825 and 32,270 tokens of 32,768 in the writeup agent, 32,587 in
+   the experimentation agent, with 6,144 tokens reserved for the answer. The monitor estimated about 24,000 and
+   never compacted: it did not count the system prompt (a constant 3,500 stood in for about 8,600), did not
+   count the step that had just ended (callbacks run before the step is added to memory), and divided
+   characters by 4. Each failed compilation returned pdflatex's complete output.
+3. The resource agent called its six searches and `final_answer` in one code block, so the answer ("21 entries,
+   93.2% accuracy, ECE 0.12") was typed before any search ran. Worker rule 2 forbids this in words; only the
+   experimentation agent had a check in code.
+
+Changes:
+
+- `paper_workspace.py`: `paper_facts` reads what the experiment produced (the script's printed output, the
+  script, the parsed metric, the outputs of the repeated runs, the figures with paths relative to
+  `paper_workspace/`, the idea and its title). `unsupported_numbers` lists the decimal numbers and percentages
+  of a text that are not in that material (rounding and percent form allowed; the model's own arithmetic is
+  not). `clean_citations` removes keys that are not in `references.bib`. `paper_number_check` runs the number
+  check over the finished sections.
+- `latex_generator_tool.py`: each section is written from that material; the agent's `content_description`
+  says what to argue and is not a source of numbers. A text with numbers the experiment did not produce is
+  written once more with those numbers named; what remains is returned to the agent as
+  `numbers_not_in_experiment_output`. Code, not the model, guarantees: only existing figures, every figure of
+  the experiment in the results section, only keys of `references.bib`, section labels `sec:<name>`, no
+  preamble inside a section, no repeated sentences. `references.bib` is read at every call. Section names are
+  normalised ("Methodology" is saved as `methods.tex`) and `final_paper.tex` includes the sections that exist. The title falls back to the idea's title
+  instead of "Research Paper Title". The prompt is one page instead of five.
+- `latex_content_verification_tool.py`: finds `\icmltitle`; figures and `references.bib` are resolved from the
+  folder of the .tex file; the figures required are the experiment's own, at most three; the length required
+  is 6,000 characters (`MIN_CONTENT_CHARS`, was 15,000); "Methodology" and "Experimental Setup" count as the
+  methods section.
+- Writeup agent: instructions rewritten (3,700 characters, were 12,400) around the new tool. The "PAPER STATUS"
+  block lists numbers in the paper that are not in the experiment's output and qualifies the verdict.
+- `context_compaction.py`: the estimate is the larger of (a) system prompt + memory + the step that just ended
+  at 3.4 characters per token and (b) the prompt size the model reported for that step plus what the step
+  added. The threshold also leaves room for the answer and one more step: 32,768 - 6,144 - 3,000 = 23,624.
+- `latex_compiler_tool.py`: the agent gets the errors, the lines around the first one and where to fix it
+  (under 4,000 characters); the complete output goes to `final_paper.compile_log.txt`.
+- `base_research_agent.py`: `final_answer_alone`, a final-answer check for every agent. An answer whose text
+  is typed in the same code block as tool or agent calls is refused, and the agent is told that the calls ran
+  and to answer in the next block. Handing a result on (`final_answer(report)`) is allowed.
+
+Tests: `tests/test_thirteenth_run_review.py`.
+
+Tried with a real model on the laptop (qwen3:4b-instruct on CPU, the run's real table of 8 runs, results and
+methods sections, twice). Results section: all 8 runs and the 4 means copied digit for digit into a booktabs
+table, the trend stated with the printed means, the figure added by code, no number outside the experiment's
+output (one of the two attempts needed the second, corrective call). Two faults of the small model led to two
+more guards:
+
+- It wrote that its result was "consistent with the findings in" a paper of which it knows the title. The
+  prompt now says so: cite for the topic, never state what a cited paper found.
+- In the methods section it wrote eight correct sentences and then looped until its token limit, once with
+  the same three sentences 25 times, once with sixty sentences beginning "The script does not include any
+  analysis of". `drop_repeated_sentences` removes sentences that occurred before or whose first six words
+  already began two earlier sentences, and the fragment the token limit cut off (7,280 characters became
+  2,272). The prompt gives each section a length and says not to list what the script does not do.
+
+Not tried: the writeup agent as a whole with a real model, the node's models, and any compilation (no TeX on
+the laptop).
+
+Seen, not changed:
+
+- Runner: the feedback model judged a working attempt a bug by reading accuracy 0.58 to 0.63 as percent; the
+  metric parser reports the best seed per epsilon; the separate plotting code failed inside try/except (the
+  plots came from the training script); the figures script was refused three times by the `invented_data`
+  guard before the fallback copied the plots; the final summary took 21 of 90 minutes.
+- One experiment GPU had 52 MB free at 12:30:21 (out-of-memory warnings, the script finished). The log does
+  not show what held the memory.
+- Bibliography: half of the 12 entries are off topic (generic search topics); Semantic Scholar refused all six
+  requests.
+- `latex_reflection_tool` still reads `references.bib` in its constructor and rewrites sections without the
+  experiment's material; it is optional in the new instructions and its output falls under the number check in
+  the status block.

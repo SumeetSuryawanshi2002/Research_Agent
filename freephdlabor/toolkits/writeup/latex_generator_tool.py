@@ -21,8 +21,19 @@ This tool focuses on high-quality academic writing generation and file managemen
 
 import json
 import os
+import re
 from typing import Dict, Any, List, Optional
 from smolagents import Tool
+
+from ...paper_workspace import (clean_citations, drop_repeated_sentences, facts_text, figure_block, number_sources, paper_facts,
+                                unsupported_numbers)
+
+MAX_FIGURES = 4  # figures that code adds to the results section when the model included none
+SECTION_ALIASES = {
+    "methodology": "methods", "method": "methods", "approach": "methods", "experimental_setup": "methods",
+    "experiments": "results", "experimental_results": "results", "conclusions": "conclusion",
+    "main": "main_document", "final_paper": "main_document",
+}
 from ..model_utils import chat_message
 
 # No need to import LLM functions - model is passed to constructor
@@ -76,7 +87,10 @@ class LaTeXGeneratorTool(Tool):
     \\end{document}
     ```
 
-    The WriteupAgent should prepare all inputs - this tool handles generation and file writing.
+    The tool reads the experiment itself (paper_workspace/experiment_data): the script's printed results, the
+    script, the figures and the citation keys in references.bib. The result of each call reports what was
+    checked: figures included, citation keys removed because they are not in references.bib, and numbers in
+    the text that do not appear in the experiment's output ("numbers_not_in_experiment_output").
     """
     
     inputs = {
@@ -92,8 +106,12 @@ class LaTeXGeneratorTool(Tool):
                           "• 'main_document': Complete LaTeX document with \\input{} commands for all sections"
         },
         "content_description": {
-            "type": "string", 
-            "description": "Natural language description of the content to generate. Include: research problem/idea, experimental setup, key findings/results, methodology details, figure descriptions, baseline comparisons, statistical significance, limitations, and any other relevant information. Be specific about numerical results, experimental conditions, and concrete findings."
+            "type": "string",
+            "description": "What this section should say: the argument, the emphasis, anything the reader must "
+                           "be told. You do NOT need to copy results into it: the tool reads the experiment's "
+                           "own output (the printed table of results, the script, the figures in "
+                           "paper_workspace/experiment_data/figures, the keys in references.bib) and writes the "
+                           "section from that material. For 'main_document' it may contain: Title: 'the title'."
         },
         "output_dir": {
             "type": "string",
@@ -185,6 +203,14 @@ class LaTeXGeneratorTool(Tool):
         try:
             # Use content description directly
             content_info = content_description.strip()
+            # final_paper.tex includes methods.tex; a section saved as "methodology.tex" would be left out
+            section_type = section_type.strip().lower().replace(" ", "_")
+            section_type = SECTION_ALIASES.get(section_type, section_type)
+            # references.bib is written during the run; reading it once in __init__ (program start) showed the
+            # model "No citations available" and it cited keys from memory, every one of them undefined.
+            self.available_citations = self._load_citations()
+            facts = paper_facts(self.working_dir)
+            checks = {}
             
             # Check if model is available
             if not self.model:
@@ -207,9 +233,11 @@ class LaTeXGeneratorTool(Tool):
             
             # Generate section-specific content
             if section_type == "main_document":
-                latex_content = self._generate_main_document(self.model, content_info, writing_style, target_venue)
+                latex_content = self._generate_main_document(
+                    self.model, content_info, writing_style, target_venue, default_title=(facts or {}).get("title"))
             else:
-                latex_content = self._generate_section(self.model, section_type, content_info, writing_style, target_venue)
+                latex_content, checks = self._generate_section(
+                    self.model, section_type, content_info, writing_style, target_venue, facts)
             
             # Write to file
             with open(file_path, 'w', encoding='utf-8') as f:
@@ -226,6 +254,12 @@ class LaTeXGeneratorTool(Tool):
                 "content_length": len(latex_content),
                 "message": f"LaTeX content successfully written to {filename}"
             }
+            result.update(checks)
+            if section_type != "main_document" and facts is None:
+                result["warning"] = (
+                    "No experiment results were found in paper_workspace/experiment_data, so this section was "
+                    "written from content_description alone and contains no checked numbers."
+                )
             
             return json.dumps(result, indent=2)
             
@@ -238,24 +272,88 @@ class LaTeXGeneratorTool(Tool):
             }
             return json.dumps(error_result, indent=2)
     
-    def _generate_section(self, model, section_type: str, content_description: str, 
-                         writing_style: str, target_venue: Optional[str]) -> str:
-        """Generate a specific section of the paper."""
-        
-        # Build section-specific prompt
+    def _generate_section(self, model, section_type: str, content_description: str,
+                          writing_style: str, target_venue: Optional[str], facts: Optional[dict] = None) -> tuple:
+        """Write one section from the experiment's material; returns (latex, checks)."""
         system_prompt = self._get_system_prompt(section_type, writing_style, target_venue)
-        user_prompt = self._build_section_prompt(section_type, content_description)
-        
-        # Generate content using LLM with proper ChatMessage format
-        full_prompt = f"{system_prompt}\n\n{user_prompt}"
-        messages = [chat_message("user", full_prompt)]
-        response = model.generate(messages).content
-        
-        # Clean and format the response
-        return self._clean_latex_output(response)
-    
-    def _generate_main_document(self, model, content_description: str, 
-                              writing_style: str, target_venue: Optional[str]) -> str:
+        user_prompt = self._build_section_prompt(section_type, content_description, facts)
+        # content_description is not a source: a number the agent typed there is checked like any other
+        sources = number_sources(facts) if facts else []
+
+        def write(extra: str = "") -> str:
+            messages = [chat_message("user", f"{system_prompt}\n\n{user_prompt}{extra}")]
+            return self._clean_latex_output(model.generate(messages).content)
+
+        text = write()
+        unsupported = unsupported_numbers(text, sources) if facts else []
+        if unsupported:
+            # One more attempt, with the numbers named. A second failure is reported, not hidden.
+            text = write(
+                "\n\nYOUR PREVIOUS VERSION WAS REJECTED. It contained numbers that are not in the material above: "
+                + ", ".join(unsupported[:20])
+                + ". Write the section again. Copy every number from the material; do not compute, round "
+                "differently, estimate or remember numbers. A sentence without a number is better than a number "
+                "that the experiment did not produce."
+            )
+            unsupported = unsupported_numbers(text, sources)
+        return self._finish_section(section_type, text, facts, unsupported)
+
+    def _finish_section(self, section_type: str, text: str, facts: Optional[dict], unsupported: list) -> tuple:
+        """What code guarantees about a section, whatever the model wrote."""
+        checks = {}
+        # a section is a fragment of final_paper.tex, not a document
+        text = re.sub(r"(?m)^\\(documentclass|usepackage|bibliographystyle|bibliography|maketitle|title|author|date)"
+                      r"(\[[^\]]*\])?(\{[^}]*\})?\s*$\n?", "", text)
+        text = re.sub(r"\\(begin|end)\{document\}\s*", "", text)
+        if section_type == "abstract":
+            if "\\begin{abstract}" not in text:
+                text = "\\begin{abstract}\n" + re.sub(r"\\section\*?\{[^}]*\}\s*", "", text).strip() + "\n\\end{abstract}"
+        else:
+            if not re.search(r"\\section\*?\{", text):
+                text = f"\\section{{{section_type.capitalize()}}}\n" + text
+            if f"\\label{{sec:{section_type}}}" not in text:
+                text = re.sub(r"(\\section\*?\{[^}]*\})", lambda m: m.group(1) + f"\\label{{sec:{section_type}}}",
+                              text, count=1)
+        text, repeated = drop_repeated_sentences(text)
+        if repeated:
+            checks["repeated_sentences_removed"] = repeated
+        # citations: only keys that are in references.bib
+        text, removed = clean_citations(text, self.available_citations.keys())
+        text = re.sub(r"[ ~]*\[(?:CITE|cite)\s*:[^\]]*\]", "", text)
+        if removed:
+            checks["citation_keys_removed_not_in_references_bib"] = sorted(set(removed))
+        # figures: only files that exist; in the results section every figure of the experiment appears once
+        if facts is not None:
+            existing = {f["path"]: f for f in facts.get("figures") or []}
+            by_name = {f["name"]: f for f in existing.values()}
+
+            def fix_graphic(match):
+                target = by_name.get(os.path.basename(match.group(2)))
+                return f"\\includegraphics{match.group(1) or ''}{{{target['path']}}}" if target else "\x00"
+
+            text = re.sub(r"\\includegraphics(\[[^\]]*\])?\{([^}]*)\}", fix_graphic, text)
+            # a figure environment whose image does not exist is dropped whole
+            text = re.sub(r"\\begin\{figure\*?\}(?:(?!\\end\{figure).)*?\x00.*?\\end\{figure\*?\}\s*", "", text, flags=re.S)
+            text = text.replace("\x00", "")
+            if section_type == "results":
+                missing = [f for f in existing.values() if f["path"] not in text][:MAX_FIGURES]
+                if missing:
+                    text = text.rstrip() + "\n\n" + "\n\n".join(figure_block(f) for f in missing) + "\n"
+                    checks["figures_added_by_code"] = [f["path"] for f in missing]
+            included = [path for path in existing if path in text]
+            if included:
+                checks["figures_included"] = included
+        if unsupported:
+            checks["numbers_not_in_experiment_output"] = unsupported
+            checks["action_required"] = (
+                "These numbers are in the text and not in the experiment's output. Open the file, compare with "
+                "paper_workspace/structure_analysis.txt and correct or remove them with modify_file."
+            )
+        return text, checks
+
+    def _generate_main_document(self, model, content_description: str,
+                                writing_style: str, target_venue: Optional[str],
+                                default_title: Optional[str] = None) -> str:
         """Generate a main document skeleton with \\input{} commands to include individual sections."""
         
         # Extract title from content_description if provided
@@ -264,12 +362,19 @@ class LaTeXGeneratorTool(Tool):
         title_match = re.search(r"[Tt]itle\s+(?:of\s+the\s+paper\s+)?is\s+['\"]([^'\"]+)['\"]|[Tt]itle:\s*['\"]([^'\"]+)['\"]|[Pp]aper\s+[Tt]itle:\s*['\"]([^'\"]+)['\"]", content_description)
         if title_match:
             paper_title = title_match.group(1) or title_match.group(2) or title_match.group(3)
+        if not paper_title and default_title:
+            # Thirteenth run: no title in the description, so the paper was called "Research Paper Title".
+            paper_title = re.sub(r"([#$%&_])", r"\\\1", default_title)
         
         # Generate document preamble
         preamble = self._generate_document_preamble(target_venue, paper_title)
         
         # Define standard academic paper sections
         sections = ["abstract", "introduction", "methods", "results", "discussion", "conclusion"]
+        # \input of a file that does not exist stops the compilation: include the sections that were written
+        folder = os.path.join(self.working_dir, "paper_workspace")
+        written = [name for name in sections if os.path.isfile(os.path.join(folder, name + ".tex"))]
+        sections = written or sections
         
         # Build the main document with \input{} commands
         main_content = [preamble]
@@ -296,170 +401,73 @@ class LaTeXGeneratorTool(Tool):
         
         return "\n".join(main_content)
     
+    SECTION_GUIDE = {
+        "abstract": "An abstract of 120 to 200 words inside \\begin{abstract} ... \\end{abstract}: the question, what "
+                    "was run, the main numbers, the conclusion. No citations, no figures.",
+        "introduction": "\\section{Introduction}: why the question matters, what is known (cite only listed keys), "
+                        "what this paper tests and what it finds. No figures, no result tables.",
+        "methods": "\\section{Methods}: dataset, model, training settings, conditions compared, seeds and metrics, "
+                   "taken from the script. State only what the script does.",
+        "results": "\\section{Results}: one table (booktabs: \\toprule, \\midrule, \\bottomrule) with every run "
+                   "that the script output lists and the means it prints, then what the numbers show. Refer to "
+                   "the figures with \\ref{fig:...}; the figures themselves are inserted for you.",
+        "discussion": "\\section{Discussion}: what the results mean, whether both seeds agree, the limits of the "
+                      "experiment (how many seeds, epochs, how much data). No claim of statistical significance "
+                      "that the experiment does not support.",
+        "conclusion": "\\section{Conclusion}: the answer to the research question in a few sentences, with its "
+                      "limits. A negative or mixed result is stated as such.",
+    }
+
+    SECTION_WORDS = {
+        "abstract": "120 to 200 words", "introduction": "250 to 400 words", "methods": "200 to 350 words",
+        "results": "The table, then 150 to 300 words", "discussion": "200 to 350 words",
+        "conclusion": "80 to 150 words",
+    }
+
     def _get_system_prompt(self, section_type: str, writing_style: str, target_venue: Optional[str]) -> str:
-        """Build system prompt for the specific section type."""
-        
-        # Scan for available figures and their descriptions
-        figures_info = self._scan_figures_directory()
-        figures_context = self._format_figures_context(figures_info)
+        """Rules for one section. The material itself is in the user prompt (_build_section_prompt)."""
+        return f"""You write one section of a machine learning paper in LaTeX.
+Writing style: {writing_style}. Venue: {target_venue or 'general academic conference'}.
 
-        # Get available citations context
-        citations_context = self._format_citations_context()
+WHAT TO WRITE
+{self.SECTION_GUIDE.get(section_type, "The section named in the request.")}
 
-        base_system = f"""You are an expert academic writer specializing in AI/ML research papers.
-        Generate high-quality LaTeX content with proper scientific style and formatting.
+RULES
+1. NUMBERS. Every number in your text must appear in the MATERIAL below, copied exactly (you may shorten
+   0.6841 to 0.684 or write it as 68.4\\%). Do not compute differences or averages yourself, do not estimate,
+   do not use numbers you remember from other papers. If the material lacks a number, write the sentence
+   without it. Your text is checked against the material by a program.
+2. METHOD. Describe what the script in the material does. No dataset, architecture, optimizer,
+   hyperparameter, baseline or ablation that is not in it. Do not list what the script does NOT do.
+3. CITATIONS. Use \\cite{{key}} with keys from this list only; any other key is deleted by a program:
+{self._format_citations_context()}
+   You know only the TITLES of these papers. Cite a paper for the topic its title names ("label smoothing
+   \\cite{{key}}"); never state what a cited paper found, showed or concluded, and never say your results agree
+   or disagree with it. Do not write a bibliography and do not use [?] or [CITE: ...] placeholders.
+4. FIGURES. Do not invent figures. In the results section you may refer to the figures listed in the
+   material as Figure~\\ref{{fig:<file name without extension, lower case, _ for other characters>}}.
+5. REFERENCES TO SECTIONS. The only section labels are sec:introduction, sec:methods, sec:results,
+   sec:discussion and sec:conclusion.
+6. LENGTH. {self.SECTION_WORDS.get(section_type, "150 to 350 words")}. Say each thing once. When the section is
+   complete, stop; do not repeat or vary sentences to fill space.
+7. LATEX. Output the section only: no \\documentclass, no \\begin{{document}}, no preamble, no markdown fences,
+   no comments about what you did. Escape %, &, _ and # in text. Close every environment you open.
+"""
 
-        Writing style: {writing_style}
-        Target venue: {target_venue or 'General academic conference'}
-
-        {figures_context}
-
-        CRITICAL CITATION INSTRUCTIONS:
-        {citations_context}
-
-        - NEVER use [? ] or [?] placeholders for citations
-        - ALWAYS use proper \\cite{{key}} format with actual citation keys from the list above
-        - If you need a citation but don't find a perfect match, use the closest relevant one
-        - If no relevant citations exist, use [CITE:brief_description] format for the WriteupAgent to resolve later
-
-        CRITICAL FORMATTING RULES:
-        - NEVER use \\subref{{}} command - use \\ref{{}} instead for subfigure references
-        - NEVER mix math and text modes incorrectly (avoid "Missing $ inserted" errors)
-        - ALWAYS properly close environments (equations, itemize, enumerate)
-        - AVOID orphaned \\item commands outside list environments
-        - Use \\eqref{{}} for equation references, \\ref{{}} for figures/tables/sections
-        - Ensure balanced braces {{}} in all LaTeX commands
-
-        🚨 CRITICAL DATA USAGE RULES - ABSOLUTE REQUIREMENTS 🚨:
-
-        **YOU HAVE NO ACCESS TO EXPERIMENTAL DATA FILES**:
-        - You CANNOT read baseline_summary.json, research_summary.json, or ablation_summary.json
-        - You CANNOT access experimental result files or logs
-        - You CANNOT infer or assume any numerical values
-        - You MUST ONLY use data explicitly provided in the content_description parameter
-
-        **MANDATORY DATA FIDELITY**:
-        - ✅ USE EXACT numerical values from content_description (e.g., "F1 = 0.637")
-        - ✅ USE EXACT hyperparameters from content_description (e.g., "learning rate = 1e-4")
-        - ✅ USE EXACT dataset names from content_description (e.g., "IMDB", "SST-2")
-        - ✅ USE EXACT model specifications from content_description (e.g., "4 hidden states")
-        - ❌ NEVER fabricate, estimate, or hallucinate numerical values
-        - ❌ NEVER use placeholder values like "X%", "N epochs", "good performance"
-        - ❌ NEVER make up experimental results not provided
-
-        **IF DATA IS MISSING FROM content_description**:
-        - DO NOT fabricate the missing data
-        - DO NOT use generic placeholders
-        - Instead, write: "\\textbf{{[DATA REQUIRED: specific_metric_name]}}"
-        - Example: If F1 score not provided, write "\\textbf{{[DATA REQUIRED: F1 score for IMDB dataset]}}"
-
-        **VERIFICATION CHECKLIST** (apply to every sentence):
-        1. Does this numerical value appear in content_description? → YES = use it, NO = [DATA REQUIRED]
-        2. Does this metric appear in content_description? → YES = use it, NO = [DATA REQUIRED]
-        3. Does this experimental detail appear in content_description? → YES = use it, NO = [DATA REQUIRED]
-
-        **EXAMPLES**:
-        - ❌ WRONG: "Our method achieves good performance" (vague, no data)
-        - ❌ WRONG: "F1 score improved to approximately 0.6" (approximation, not provided)
-        - ❌ WRONG: "We trained for 100 epochs" (if not in content_description)
-        - ✅ CORRECT: "Horizon-500 Transition F1 = 0.637 on IMDB dataset" (exact from content_description)
-        - ✅ CORRECT: "BIC selected 4 hidden states" (exact from content_description)
-        - ✅ CORRECT: "Performance improved from 0.0 to 0.637" (both values from content_description)
-
-        Requirements:
-        - Use proper LaTeX formatting and commands
-        - Follow academic writing conventions
-        - **MANDATORY**: Integrate citations using [cite: key] placeholder format (NOT \\cite{{}} directly)
-          Example: [cite: rabiner1989tutorial] or [cite: Hidden Markov Models tutorial]
-          LaTeXCompilerTool will auto-resolve these placeholders
-        - Reference figures using \\ref{{fig:label}} format and include them with \\includegraphics{{figures/filename}}
-        - Use ONLY the figures listed above with their exact filenames (including .png extension)
-        - Figure paths are relative to the LaTeX document: figures/filename.png
-        - Place figures in appropriate locations within the text flow using figure environments
-        - Use clear, precise scientific language
-        - Maintain logical flow and coherence
-        - Include appropriate technical depth for the venue
-        - **CRITICALLY: Use ONLY data explicitly provided in content_description - NO fabrication**
-        """
-        
-        section_specific = {
-            "abstract": """
-            Generate a compelling abstract (150-250 words) that:
-            - Clearly states the problem and motivation
-            - Summarizes the key methodology and contributions
-            - Highlights main results and their significance
-            - Uses concise, impactful language
-            """,
-            
-            "introduction": """
-            Generate a comprehensive introduction that:
-            - Motivates the research problem with clear context
-            - Reviews relevant literature and identifies gaps
-            - Clearly states contributions and novelty
-            - Outlines the paper structure
-            - Establishes the significance of the work
-            """,
-            
-            "methods": """
-            Generate a detailed methods section that:
-            - Describes the methodology clearly and precisely
-            - Provides sufficient detail for reproducibility
-            - Explains algorithmic approaches and architectures
-            - Justifies design choices and hyperparameters
-            - Includes experimental setup and evaluation metrics
-            """,
-            
-            "results": """
-            Generate a results section that:
-            - Presents experimental findings clearly and objectively
-            - Includes quantitative results with statistical significance
-            - References figures and tables appropriately
-            - Compares with baselines and related work
-            - Highlights key insights and patterns
-            """,
-            
-            "discussion": """
-            Generate a discussion section that:
-            - Interprets results in the context of the research questions
-            - Analyzes strengths and limitations honestly
-            - Compares with related work and explains differences
-            - Discusses broader implications and significance
-            - Suggests future research directions
-            """,
-            
-            "conclusion": """
-            Generate a conclusion that:
-            - Summarizes key contributions and findings
-            - Reinforces the significance of the work
-            - Acknowledges limitations appropriately
-            - Suggests concrete future work directions
-            - Ends with impact statement
-            """
-        }
-        
-        return base_system + "\n" + section_specific.get(section_type, "Generate appropriate academic content.")
-    
-    def _build_section_prompt(self, section_type: str, content_description: str) -> str:
-        """Build the user prompt with natural language content description."""
-        
-        prompt = f"""Generate a high-quality {section_type} section for an academic paper based on the following research content:
-
+    def _build_section_prompt(self, section_type: str, content_description: str, facts: Optional[dict] = None) -> str:
+        """The request and the material the section is written from."""
+        material = facts_text(facts, section_type) if facts else (
+            "(No experiment results were found on disk. Write only what the request below states, without numbers.)"
+        )
+        return f"""REQUEST FROM THE WRITEUP AGENT for the {section_type} section (what to say and stress; where it
+disagrees with the material, the material is right):
 {content_description}
 
-Requirements:
-- Generate publication-quality LaTeX content
-- Use proper LaTeX formatting and commands
-- Include appropriate citations using \\cite{{key}} format when relevant
-- Reference figures using \\ref{{fig:label}} format when mentioned
-- Base ALL content on the provided research information
-- Do NOT fabricate or hallucinate information not provided
-- Use specific numerical results and experimental details from the description
-- Maintain academic writing standards for the {section_type} section
+MATERIAL (read from the experiment's files by a program):
+{material}
 
-Generate only the LaTeX content for this section."""
-        
-        return prompt
-    
+Write the {section_type} section now."""
+
     def _generate_document_preamble(self, target_venue: Optional[str], paper_title: Optional[str] = None) -> str:
         """Generate document preamble based on target venue."""
 
@@ -557,7 +565,7 @@ Generate only the LaTeX content for this section."""
         """Clean and format the LaTeX output."""
         
         # Remove any markdown formatting that might have been added
-        content = raw_output.strip()
+        content = re.sub(r"<think>.*?</think>", "", raw_output, flags=re.S).strip()  # reasoning models
         content = content.replace("```latex", "").replace("```", "").strip()
         
         # Ensure proper spacing around section headers
@@ -577,70 +585,6 @@ Generate only the LaTeX content for this section."""
         
         return '\n'.join(cleaned_lines)
     
-    def _scan_figures_directory(self) -> Dict[str, str]:
-        """
-        Scan the figures directory for .png files and their corresponding .txt descriptions.
-        
-        Returns:
-            Dictionary mapping figure filename to description text
-        """
-        figures_info = {}
-        
-        if not self.working_dir:
-            return figures_info
-            
-        figures_dir = os.path.join(self.working_dir, "paper_workspace", "figures")
-        if not os.path.exists(figures_dir):
-            return figures_info
-            
-        try:
-            # Find all .png files
-            for filename in os.listdir(figures_dir):
-                if filename.endswith('.png'):
-                    png_path = os.path.join(figures_dir, filename)
-                    
-                    # Look for corresponding .txt description file
-                    txt_filename = filename.replace('.png', '.txt')
-                    txt_path = os.path.join(figures_dir, txt_filename)
-                    
-                    if os.path.exists(txt_path):
-                        try:
-                            with open(txt_path, 'r', encoding='utf-8') as f:
-                                description = f.read().strip()
-                            figures_info[filename] = description
-                        except Exception as e:
-                            print(f"Warning: Could not read description file {txt_path}: {e}")
-                            figures_info[filename] = "Figure description not available"
-                    else:
-                        figures_info[filename] = "Figure description not available"
-                        
-        except Exception as e:
-            print(f"Warning: Could not scan figures directory {figures_dir}: {e}")
-            
-        return figures_info
-    
-    def _format_figures_context(self, figures_info: Dict[str, str]) -> str:
-        """
-        Format the figures information for inclusion in the system prompt.
-        
-        Args:
-            figures_info: Dictionary mapping figure filename to description
-            
-        Returns:
-            Formatted string for the system prompt
-        """
-        if not figures_info:
-            return "AVAILABLE FIGURES: None - no figures found in figures/ directory."
-            
-        context_lines = ["AVAILABLE FIGURES:"]
-        for filename, description in figures_info.items():
-            context_lines.append(f"- {filename}: {description}")
-            
-        context_lines.append("")
-        context_lines.append("IMPORTANT: Use these exact filenames when creating \\includegraphics{{figures/filename}} commands.")
-        
-        return "\n".join(context_lines)
-
     def _load_citations(self) -> Dict[str, str]:
         """Load and parse available citations from references.bib file."""
         citations = {}
@@ -695,11 +639,11 @@ Generate only the LaTeX content for this section."""
     def _format_citations_context(self) -> str:
         """Format available citations for inclusion in LLM prompts."""
         if not self.available_citations:
-            return "No citations available in references.bib"
+            return "   (references.bib has no entries: write the section without citations)"
 
-        context = "Available citations (use \\cite{key} format):\n"
+        context = ""
         for cite_key, title in self.available_citations.items():
-            context += f"- {cite_key}: {title}\n"
+            context += f"   - {cite_key}: {title}\n"
 
         return context
 

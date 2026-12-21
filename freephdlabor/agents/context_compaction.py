@@ -191,9 +191,37 @@ def calculate_safe_compaction_threshold(model, safety_margin: float = 0.75) -> i
     """
     context_limit = get_model_context_limit(model)
     safe_threshold = int(context_limit * safety_margin)
-    
-    print(f"📊 Safe compaction threshold: {safe_threshold:,} tokens ({safety_margin*100:.0f}% of {context_limit:,})")
+
+    # The answer is written into the same window: with 6,144 of 32,768 tokens reserved for it, a prompt may
+    # use 26,624, and one step (a file read, a tool result) can add a few thousand. Leave room for both.
+    reply_tokens = _reply_tokens(model)
+    if reply_tokens:
+        room_for_prompt = context_limit - reply_tokens - STEP_HEADROOM_TOKENS
+        if 0 < room_for_prompt < safe_threshold:
+            safe_threshold = room_for_prompt
+
+    print(f"📊 Safe compaction threshold: {safe_threshold:,} tokens ({safety_margin*100:.0f}% of {context_limit:,}"
+          + (f", {reply_tokens:,} reserved for the answer)" if reply_tokens else ")"))
     return safe_threshold
+
+
+STEP_HEADROOM_TOKENS = 3000  # what one more step may add to the prompt before the next check
+
+
+def _reply_tokens(model) -> int:
+    """Tokens reserved for the model's answer (max_tokens), 0 if unknown."""
+    seen = set()
+    while model is not None and id(model) not in seen:
+        seen.add(id(model))
+        kwargs = getattr(model, 'kwargs', None)
+        if isinstance(kwargs, dict):
+            for key in ('max_tokens', 'max_completion_tokens'):
+                if isinstance(kwargs.get(key), int) and kwargs[key] > 0:
+                    return kwargs[key]
+        model = getattr(model, 'base_model', None) or getattr(model, 'model', None)
+        if isinstance(model, str):
+            break
+    return 0
 
 
 class AutomaticContextCompactor:
@@ -749,7 +777,7 @@ class ContextMonitoringCallback:
         # Estimate current tokens using simple method
         try:
             # Simple token estimation based on memory size
-            current_tokens = self._estimate_tokens_simple()
+            current_tokens = self._estimate_tokens_simple(memory_step)
             print(f"📊 Step {self.compactor.step_count}: ~{current_tokens:,} tokens")
             
             # Check if compaction needed
@@ -761,55 +789,70 @@ class ContextMonitoringCallback:
         except Exception as e:
             print(f"   ⚠️ Token estimation failed: {e}")
     
-    def _estimate_tokens_simple(self) -> int:
+    # Characters per token. 4 is right for English prose; prompts here are code, JSON, LaTeX and paths, which
+    # measured about 3.4 on the node's models. Counting too few tokens is the dangerous direction.
+    CHARS_PER_TOKEN = 3.4
+
+    @staticmethod
+    def _message_chars(step) -> int:
+        """Characters of the text a memory step contributes to the prompt."""
+        if not hasattr(step, 'to_messages'):
+            return 0
+        total = 0
+        try:
+            messages = step.to_messages()
+        except Exception:
+            return 0
+        for msg in messages:
+            content = msg.content if hasattr(msg, 'content') else (msg.get('content', '') if isinstance(msg, dict) else '')
+            if isinstance(content, str):
+                total += len(content)
+            elif isinstance(content, list):
+                for item in content:
+                    if isinstance(item, dict) and item.get('type') == 'text':
+                        total += len(item.get('text', ''))
+                    elif getattr(item, 'type', None) == 'text':
+                        total += len(getattr(item, 'text', ''))
+        return total
+
+    def _estimate_tokens_simple(self, current_step=None) -> int:
         """
-        Simple token estimation based on total memory content.
-        
-        Returns:
-            int: Estimated token count
+        Size of the NEXT prompt, in tokens.
+
+        Thirteenth run: the estimate said about 24,000 while the model was sent 32,126, 31,825 and 32,270
+        tokens of a 32,768 window (with 6,144 of them reserved for the answer), so compaction never ran and the
+        model lost part of every prompt. Three things were missing: the system prompt (about 8,600 tokens for
+        the writeup agent; a constant 3,500 stood in for it), the step that has just ended (callbacks run before
+        it is added to memory, and it is the one holding a failed compile's log), and the right number of
+        characters per token.
+
+        Two counts are made and the larger is used:
+        - by characters: system prompt + every step in memory + the step that just ended;
+        - by measurement: the prompt tokens the model reported for the step that just ended, plus what that
+          step adds (its output and its observations).
         """
         if not self.agent or not hasattr(self.agent, 'memory'):
             return 0
-        
-        total_chars = 0
-        
-        # Count characters in all steps
-        for step in self.agent.memory.steps:
-            if hasattr(step, 'to_messages'):
-                messages = step.to_messages()
-                for msg in messages:
-                    # Handle both ChatMessage objects and dictionary format
-                    if hasattr(msg, 'content'):
-                        # New ChatMessage object format
-                        content = msg.content
-                    elif isinstance(msg, dict):
-                        # Old dictionary format
-                        content = msg.get('content', '')
-                    else:
-                        content = ''
-                        
-                    if isinstance(content, str):
-                        total_chars += len(content)
-                    elif isinstance(content, list):
-                        for item in content:
-                            if isinstance(item, dict):
-                                if hasattr(item, 'get') and item.get('type') == 'text':
-                                    total_chars += len(item.get('text', ''))
-                                elif hasattr(item, 'type') and item.type == 'text':
-                                    # Handle object-style access
-                                    total_chars += len(getattr(item, 'text', ''))
-        
-        # Add tool schema overhead (approximate)
-        if hasattr(self.agent, 'tools_and_managed_agents'):
-            tool_count = len(self.agent.tools_and_managed_agents)
-            tool_overhead = tool_count * 500  # Rough estimate per tool
-            total_chars += tool_overhead
-        
-        # Convert to tokens (chars / 4) + constant overhead
-        estimated_tokens = total_chars // 4
-        
-        # Add empirically determined constant overhead (~3,500 tokens)
-        # This accounts for system prompts, tool schemas, formatting overhead
-        constant_overhead = 3500
-        
-        return estimated_tokens + constant_overhead
+
+        memory = self.agent.memory
+        system_prompt = getattr(getattr(memory, 'system_prompt', None), 'system_prompt', None)
+        if not isinstance(system_prompt, str) or not system_prompt:
+            system_prompt = getattr(self.agent, 'system_prompt', '') or ''
+        total_chars = len(system_prompt) if isinstance(system_prompt, str) else 0
+
+        steps = list(memory.steps)
+        if current_step is not None and all(step is not current_step for step in steps):
+            steps.append(current_step)
+        for step in steps:
+            total_chars += self._message_chars(step)
+        by_characters = int(total_chars / self.CHARS_PER_TOKEN) + 200  # 200: message framing
+
+        by_measurement = 0
+        usage = getattr(current_step, 'token_usage', None)
+        measured = getattr(usage, 'input_tokens', 0) or 0
+        if measured > 1:
+            added = len(str(getattr(current_step, 'model_output', '') or '')) + \
+                len(str(getattr(current_step, 'observations', '') or ''))
+            by_measurement = int(measured + added / self.CHARS_PER_TOKEN)
+
+        return max(by_characters, by_measurement)

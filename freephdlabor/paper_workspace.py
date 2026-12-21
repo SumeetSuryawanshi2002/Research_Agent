@@ -400,3 +400,276 @@ def find_paper(workspace: str) -> dict:
             if kind not in found and os.path.isfile(os.path.join(workspace, relative)):
                 found[kind] = relative.replace(os.sep, "/")
     return found
+
+
+# ---- material for the paper's text -----------------------------------------------------------------------------------
+#
+# Thirteenth run: the writeup agent passed the section generator two to four qualitative sentences per section, and
+# the generator wrote a 3,000-character results section from them. It never saw the table of the 8 runs, the script
+# or the plots (it looked in paper_workspace/figures, which does not exist), and it was shown no citation keys
+# (references.bib was read once, when the program started). The functions below give the generator the real
+# material and check its text against it.
+
+SECTION_LABELS = ("introduction", "methods", "results", "discussion", "conclusion")
+NUMBER = re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?![\w]|\.\d)")
+CITE = re.compile(r"\\(cite[a-zA-Z]*\*?)((?:\[[^\]]*\])*)\{([^}]*)\}")
+# Numbers that describe the page, not the experiment: widths, lengths, positions.
+_LAYOUT = re.compile(r"\d+(?:\.\d+)?\s*(?:\\(?:line|text|column|paper)(?:width|height)|in\b|cm\b|mm\b|pt\b|em\b|ex\b)")
+
+
+def _read(path: str, limit: int, tail: bool = False) -> str:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return ""
+    if len(text) <= limit:
+        return text
+    return ("...\n" + text[-limit:]) if tail else (text[:limit] + "\n... (cut)")
+
+
+def _idea_title(workspace: str, exp_dir: str, idea_text: str) -> str:
+    real = os.path.realpath(exp_dir)
+    for path in (
+        os.path.join(real, "idea.json"),
+        os.path.join(os.path.dirname(os.path.dirname(real)), "idea.json"),  # experiment_runs/<uuid>/idea.json
+        os.path.join(workspace, "working_idea.json"),
+    ):
+        idea = _load_json(path)
+        if isinstance(idea, list) and idea:
+            idea = idea[0]
+        if isinstance(idea, dict):
+            title = idea.get("Title") or idea.get("title")
+            if isinstance(title, str) and title.strip():
+                return title.strip()
+    match = re.search(r"(?im)^#+\s*title\s*:?\s*\n+\s*(\S.*)$", idea_text) or \
+        re.search(r"(?im)^\**title\**\s*:\s*(\S.*)$", idea_text) or re.search(r"(?m)^#\s+(\S.*)$", idea_text)
+    return match.group(1).strip() if match else ""
+
+
+def paper_facts(workspace: str) -> Optional[dict]:
+    """What the experiment produced, read from paper_workspace/experiment_data. None without results."""
+    workspace = os.path.abspath(workspace)
+    exp_dir = os.path.join(workspace, PAPER_WORKSPACE, EXPERIMENT_LINK)
+    if not has_results(exp_dir):
+        return None
+    summary = _load_json(_summary_path(exp_dir)) or {}
+    best = summary.get("best node") or {}
+    seeds = [s for s in summary.get("best node with different seeds") or [] if isinstance(s, dict)]
+    analyses = {}
+    for node in [best] + seeds:
+        for item in node.get("plot_analyses") or []:
+            if isinstance(item, dict) and item.get("analysis"):
+                name = os.path.basename(str(item.get("plot_path") or item.get("path") or ""))
+                analyses.setdefault(name, item["analysis"])
+    figures_dir = os.path.join(exp_dir, "figures")
+    figures = []
+    if os.path.isdir(figures_dir):
+        for name in sorted(os.listdir(figures_dir)):
+            if name.lower().endswith((".png", ".jpg", ".jpeg", ".pdf")):
+                # final_paper.tex is compiled inside paper_workspace/, so paths start at experiment_data/
+                figures.append({"name": name, "path": f"{EXPERIMENT_LINK}/figures/{name}",
+                                "analysis": analyses.get(name, "")})
+    idea = _read(os.path.join(exp_dir, "idea.md"), 4000)
+    code = _read(os.path.join(exp_dir, "logs", "best_code.py"), 12000) or str(best.get("code") or "")[:12000]
+    return {
+        "title": _idea_title(workspace, exp_dir, idea),
+        "idea": idea,
+        "note": summary.get("note") or "",
+        "script_output": str(best.get("output_tail") or "")[-6000:],
+        "metric": best.get("metric"),
+        "analysis": str(best.get("analysis") or ""),
+        "seed_outputs": [str(s.get("output_tail") or "")[-2500:] for s in seeds[:3] if s.get("output_tail")],
+        "code": code,
+        "figures": figures,
+    }
+
+
+def facts_text(facts: dict, section_type: str) -> str:
+    """The material a section is written from. Every section gets the results; methods also gets the script."""
+    parts = []
+    if facts.get("idea"):
+        parts.append("RESEARCH IDEA (what was asked):\n" + facts["idea"].strip())
+    if facts.get("note") and section_type in ("discussion", "conclusion"):
+        # the runner's own vocabulary ("stage 1_initial") does not belong in a methods section; what it means does
+        parts.append(
+            "LIMITS OF THE RUN (for the limitations; do not use the word 'stage' in the paper): " + facts["note"]
+            + " Only this one experiment was run: no hyperparameter tuning and no ablation studies."
+        )
+    if section_type == "methods" and facts.get("code"):
+        parts.append("THE SCRIPT THAT PRODUCED THE RESULTS (the method is what this code does):\n" + facts["code"].strip())
+    output = facts.get("script_output") or ""
+    parts.append(
+        "OUTPUT OF THE EXPERIMENT SCRIPT (copied as printed; the only source of result numbers):\n"
+        + (output.strip() or "(the script printed nothing)")
+    )
+    if facts.get("metric") is not None:
+        parts.append("METRIC PARSED FROM THE RUN: " + json.dumps(facts["metric"], default=str)[:1500])
+    if facts.get("analysis"):
+        parts.append("ANALYSIS OF THE RUN (written by a model, may be wrong; take no numbers from it): " + facts["analysis"])
+    if section_type in ("results", "discussion"):
+        for index, seed_output in enumerate(facts.get("seed_outputs") or []):
+            parts.append(f"THE SAME SCRIPT RUN AGAIN ({index + 1}), output:\n" + seed_output.strip())
+    if facts.get("figures"):
+        lines = ["FIGURES ON DISK (the only figures that exist):"]
+        for figure in facts["figures"]:
+            lines.append(f"- {figure['path']}" + (
+                f" (described by a vision model, may be wrong: {figure['analysis']})" if figure["analysis"] else ""))
+        parts.append("\n".join(lines))
+    return "\n\n".join(parts)
+
+
+def bib_keys(workspace: str) -> List[str]:
+    return [key for key, _ in bibliography_titles(workspace)] or _bare_bib_keys(workspace)
+
+
+def _bare_bib_keys(workspace: str) -> List[str]:
+    path = os.path.join(os.path.abspath(workspace), PAPER_WORKSPACE, BIBLIOGRAPHY_FILE)
+    return re.findall(r"@\w+\s*\{\s*([^,\s]+)\s*,", _read(path, 2_000_000))
+
+
+def clean_citations(text: str, known_keys: Iterable[str]) -> tuple:
+    """Drop citation keys that are not in references.bib. Returns (text, removed keys).
+
+    A key the model remembered ("he2016deep") is not an entry: it compiles to "?". The sentence stays, the
+    citation goes; a \\cite left without keys is removed with the space before it.
+    """
+    known = set(known_keys)
+    removed = []
+
+    def replace(match):
+        keys = [k.strip() for k in match.group(3).split(",") if k.strip()]
+        kept = [k for k in keys if k in known]
+        removed.extend(k for k in keys if k not in known)
+        if not kept:
+            return "\x00"
+        return f"\\{match.group(1)}{match.group(2)}{{{','.join(kept)}}}"
+
+    cleaned = CITE.sub(replace, text)
+    cleaned = re.sub(r"[ ~]*\x00", "", cleaned)
+    return cleaned, removed
+
+
+def _numbers(text: str) -> List[str]:
+    return NUMBER.findall(_LAYOUT.sub(" ", text))
+
+
+def unsupported_numbers(text: str, sources: Iterable[str]) -> List[str]:
+    """Decimal numbers and percentages in `text` that the experiment's material does not contain.
+
+    A number counts as supported if a source number rounds to it (0.6841 -> 0.68), also as a percentage
+    (0.6841 -> 68.4). Numbers the writer computed (differences, averages) are not in the material and are
+    reported: a model's arithmetic is not a result. Whole numbers are not checked (years, counts, section
+    numbers), unless they are written as a percentage.
+    """
+    source_values = set()
+    for chunk in sources:
+        for token in _numbers(chunk or ""):
+            try:
+                source_values.add(float(token))
+            except ValueError:
+                pass
+    candidates = source_values | {100 * v for v in source_values if abs(v) <= 1.5}
+
+    stripped = re.sub(r"(?m)(?<!\\)%.*$", "", text)                       # LaTeX comments
+    stripped = re.sub(r"\\(?:ref|eqref|label|cite[a-zA-Z]*\*?|includegraphics)(?:\[[^\]]*\])*\{[^}]*\}", " ", stripped)
+    unsupported = []
+    for match in NUMBER.finditer(_LAYOUT.sub(" ", stripped)):
+        token = match.group(0)
+        is_percent = stripped[match.end():match.end() + 3].lstrip().startswith(("\\%", "%"))
+        if "." not in token and not is_percent:
+            continue
+        value = float(token)
+        decimals = len(token.split(".")[1]) if "." in token else 0
+        tolerance = 0.5 * 10 ** (-decimals) + 1e-9
+        if not any(abs(c - value) <= tolerance for c in candidates) and token not in unsupported:
+            unsupported.append(token)
+    return unsupported
+
+
+SAME_OPENING_WORDS = 6    # sentences "begin the same" if their first six words are equal
+SAME_OPENING_ALLOWED = 2  # that many may; the third and later are a model looping
+
+
+def drop_repeated_sentences(text: str) -> tuple:
+    """Remove sentences that already occurred in the text. Returns (text, number removed).
+
+    A small model that has said everything keeps going until its token limit: with the real model on the
+    laptop, the methods section was eight correct sentences followed by the same three sentences 25 times and
+    a sentence cut off in the middle; on the next attempt, sixty sentences that all began "The script does not
+    include any analysis of". A sentence is removed if it occurred before, or if two earlier sentences already
+    begin with the same six words. Only prose is touched (no line of a table or a LaTeX command line), and
+    only sentences of 40 characters or more. After a repetition the cut-off fragment at the end is dropped too.
+    """
+    seen, openings, removed, lines = set(), {}, 0, []
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("\\", "%")) or "&" in stripped:
+            lines.append(line)
+            continue
+        kept = []
+        for sentence in re.split(r"(?<=[.!?])\s+", stripped):
+            key = " ".join(sentence.lower().split())
+            opening = " ".join(key.split()[:SAME_OPENING_WORDS])
+            if len(key) >= 40 and (key in seen or openings.get(opening, 0) >= SAME_OPENING_ALLOWED):
+                removed += 1
+                continue
+            seen.add(key)
+            if len(key) >= 40:
+                openings[opening] = openings.get(opening, 0) + 1
+            kept.append(sentence)
+        if kept:
+            lines.append(" ".join(kept))
+    if removed:
+        for index in range(len(lines) - 1, -1, -1):
+            stripped = lines[index].strip()
+            if not stripped:
+                continue
+            if not stripped.startswith("\\") and not stripped.endswith((".", "!", "?", "}", ":")):
+                cut = max(stripped.rfind(". "), stripped.rfind("? "), stripped.rfind("! "))
+                lines[index] = stripped[:cut + 1] if cut > 0 else ""
+            break
+    return "\n".join(lines).rstrip() + "\n", removed
+
+
+def figure_block(figure: dict) -> str:
+    """LaTeX for one figure of the experiment. The caption names the plot and claims nothing about it: the
+    description a vision model wrote of the plot is not checked, so it does not go into the paper as fact."""
+    stem = os.path.splitext(figure["name"])[0]
+    label = re.sub(r"[^a-z0-9]+", "_", stem.lower()).strip("_")
+    caption = stem.replace("_", " ").strip().capitalize() + " (plot written by the experiment script)."
+    return (
+        "\\begin{figure}[t]\n\\centering\n"
+        f"\\includegraphics[width=\\linewidth]{{{figure['path']}}}\n"
+        f"\\caption{{{caption}}}\n\\label{{fig:{label}}}\n\\end{{figure}}"
+    )
+
+
+def number_sources(facts: dict) -> List[str]:
+    """Every text of the experiment a number in the paper may come from.
+
+    What the scripts printed, the script, the parsed metric and the idea. Not the analyses that models wrote
+    about the run and its plots: in the thirteenth run one of them read accuracy 0.58 as "0.58%".
+    """
+    return [facts.get("script_output"), json.dumps(facts.get("metric"), default=str), facts.get("code"),
+            facts.get("idea"), facts.get("note"), *(facts.get("seed_outputs") or [])]
+
+
+def paper_number_check(workspace: str) -> Optional[dict]:
+    """{section file: numbers not found in the experiment's material}; None without results on disk.
+
+    Run on the finished paper, so it also covers text the agent or the reflection tool changed after the
+    section was generated.
+    """
+    facts = paper_facts(workspace)
+    if facts is None:
+        return None
+    sources = number_sources(facts)
+    folder = os.path.join(os.path.abspath(workspace), PAPER_WORKSPACE)
+    found = {}
+    for section in ("abstract",) + SECTION_LABELS:
+        text = _read(os.path.join(folder, section + ".tex"), 200_000)
+        numbers = unsupported_numbers(text, sources) if text else []
+        if numbers:
+            found[section + ".tex"] = numbers
+    return found

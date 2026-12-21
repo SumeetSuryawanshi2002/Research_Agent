@@ -91,6 +91,7 @@ class LaTeXCompilerTool(Tool):
         except ValueError:
             return result
         errors = parsed.get("compilation_errors") or ([parsed["error"]] if parsed.get("error") else [])
+        result = self._short_result(parsed, latex_file_path)
         self.last_result = {
             "success": bool(parsed.get("success")),
             "file": latex_file_path,
@@ -111,10 +112,57 @@ class LaTeXCompilerTool(Tool):
                     f"The PDF of this failed compilation was moved to {os.path.basename(failed_pdf)}; "
                     f"{os.path.basename(pdf_path)} exists only after a compilation that succeeds."
                 )
-                result = json.dumps(parsed)
+                result = json.dumps(parsed, indent=1)
         except Exception:  # e.g. the .tex file does not exist: there is no PDF to move either
             pass
         return result
+
+    MAX_ERRORS_SHOWN = 5
+    ERROR_CONTEXT_LINES = 12
+    FULL_LOG_SUFFIX = ".compile_log.txt"
+
+    def _short_result(self, parsed: dict, latex_file_path: str) -> str:
+        """The result the agent reads: errors and the lines around the first one, not pdflatex's whole output.
+
+        Thirteenth run: each failed compilation returned the complete output of pdflatex (every font and
+        package file it opened), several thousand tokens per attempt, 13 attempts. That alone pushed the
+        writeup agent's prompt to the limit of the model's window. The complete output goes to a file.
+        """
+        raw = parsed.pop("raw_latex_log", "") or ""
+        log = [str(line) for line in parsed.pop("compilation_log", []) or []]
+        full = "\n".join(log) + ("\n\n" + raw if raw else "")
+        try:
+            tex_path = latex_file_path
+            if self.working_dir and not os.path.isabs(tex_path):
+                tex_path = self._safe_path(tex_path)
+            log_path = os.path.splitext(tex_path)[0] + self.FULL_LOG_SUFFIX
+            with open(log_path, "w", encoding="utf-8") as fh:
+                fh.write(full)
+            parsed["full_log_file"] = os.path.relpath(log_path, self.working_dir) if self.working_dir else log_path
+        except Exception:
+            pass
+        fixes = [str(f) for f in parsed.get("fixes_applied") or []]
+        if len(fixes) > 12:
+            parsed["fixes_applied"] = fixes[:12] + [f"... and {len(fixes) - 12} more (see the full log file)"]
+        if parsed.get("success"):
+            warnings = sorted(set(re.findall(r"(?:LaTeX|Package \w+) Warning: ((?:Citation|Reference)[^\n]*undefined)", full)))
+            if warnings:
+                parsed["undefined_citations_or_references"] = warnings[:10]
+            return json.dumps(parsed, indent=1)
+        errors = [str(e)[:400] for e in parsed.get("compilation_errors") or []]
+        parsed["compilation_errors"] = errors[: self.MAX_ERRORS_SHOWN]
+        if len(errors) > self.MAX_ERRORS_SHOWN:
+            parsed["more_errors"] = len(errors) - self.MAX_ERRORS_SHOWN
+        lines = raw.splitlines()
+        first = next((i for i, line in enumerate(lines) if line.startswith("!")), None)
+        if first is not None:
+            start = max(0, first - 3)
+            parsed["first_error_in_log"] = "\n".join(line[:200] for line in lines[start:first + self.ERROR_CONTEXT_LINES])
+            parsed["how_to_read_it"] = (
+                "The line starting with '!' is the error; 'l.<number>' below it is the line of the file being "
+                "read. Fix that line in the section file with modify_file. Do not edit .sty, .bst or .cls files."
+            )
+        return json.dumps(parsed, indent=1)
 
     def _compile(self, latex_file_path: str, research_context: str = "",
                  max_fix_iterations: int = 3, force_compile: bool = False) -> str:

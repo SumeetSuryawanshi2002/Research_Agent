@@ -6,6 +6,7 @@ that all research agents need: workspace setup, logging, and workspace-aware
 Python code execution.
 """
 
+import ast
 import os
 import json
 from smolagents import CodeAgent
@@ -16,6 +17,84 @@ from ..prompts.research_planning_templates import get_research_planning_template
 from .context_compaction import ContextMonitoringCallback
 from .loop_guard import LoopGuardCallback
 from ..user_task import attach_user_task
+
+
+def calls_in(code: str) -> set:
+    """Names of the functions a code block calls (`tool(...)`), without running it."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return set()
+    return {node.func.id for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+
+
+def _is_call_to(node, names) -> bool:
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in names
+
+
+def typed_answer_text(code: str, tool_names) -> str:
+    """The text of the final answer that was TYPED in this code block, as opposed to computed by it.
+
+    `final_answer(report)` where `report = writeup_agent(...)` hands on a result: nothing was typed.
+    `final_answer("21 entries, 93.2% accuracy")` and `text = "..."; final_answer(text)` are typed. Variables
+    are followed through the block's assignments; what a tool returns is a result and is not looked into.
+    """
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return ""
+    assignments = {}
+    for node in ast.walk(tree):
+        targets = node.targets if isinstance(node, ast.Assign) else \
+            [node.target] if isinstance(node, (ast.AugAssign, ast.AnnAssign)) and node.value is not None else []
+        for target in targets:
+            for name in ast.walk(target):
+                if isinstance(name, ast.Name):
+                    assignments.setdefault(name.id, []).append(node.value)
+    literals, seen_names = [], set()
+    pending = [arg for node in ast.walk(tree) if _is_call_to(node, {"final_answer"})
+               for arg in list(node.args) + [keyword.value for keyword in node.keywords]]
+    while pending:
+        node = pending.pop()
+        if _is_call_to(node, tool_names):
+            continue                                    # a tool's return value: computed, not typed
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            literals.append(node.value)
+        elif isinstance(node, ast.Name) and node.id not in seen_names:
+            seen_names.add(node.id)
+            pending.extend(assignments.get(node.id, []))
+        pending.extend(ast.iter_child_nodes(node))
+    return " ".join(literals)
+
+
+MIN_TYPED_ANSWER = 30  # characters of typed text that make an answer a statement rather than a label
+
+
+def final_answer_alone(final_answer, memory, agent=None):
+    """final_answer check for every agent: an answer typed in the same code block as tool calls is refused.
+
+    A block is written in one piece, before any of it runs. Text typed into final_answer in the same block as
+    the calls it reports on was therefore written before their results existed. Thirteenth run: the resource
+    agent ran its six searches and final_answer together and reported "21 entries, 93.2% accuracy, ECE 0.12"
+    (on disk: 12 entries, accuracy 0.67-0.70). Runs 11 and 12 had the same from other agents. The written rule
+    (worker rule 2) did not prevent it, so the answer is refused and the agent writes it again after reading
+    the output. Handing a result on, `final_answer(report)`, is not typed text and is allowed.
+    """
+    code = getattr(getattr(agent, "_current_step", None), "code_action", None)
+    if not code:
+        return True
+    callable_names = set(getattr(agent, "tools", None) or {}) | set(getattr(agent, "managed_agents", None) or {})
+    callable_names.discard("final_answer")
+    others = sorted(calls_in(str(code)) & callable_names)
+    if others and len(typed_answer_text(str(code), callable_names).strip()) >= MIN_TYPED_ANSWER:
+        raise ValueError(
+            "final_answer was called in the same code block as " + ", ".join(others) + ", so the answer was "
+            "written before their results existed. It was NOT accepted. Those calls DID run: their output is "
+            "printed above. Do not run them again. Read that output, then write a code block that contains "
+            "only final_answer(...) and reports what the output actually says (counts, numbers and file names "
+            "copied from it)."
+        )
+    return True
 
 
 class BaseResearchAgent(CodeAgent):
@@ -84,6 +163,9 @@ class BaseResearchAgent(CodeAgent):
             step_callbacks.append(context_callback)
             kwargs['step_callbacks'] = step_callbacks
 
+        # The answer is written after the results, in a block of its own (see final_answer_alone)
+        kwargs['final_answer_checks'] = [final_answer_alone] + list(kwargs.get('final_answer_checks') or [])
+
         # Loop guard: ends a run that repeats the same failing/identical code block (see loop_guard.py)
         if kwargs.pop('enable_loop_guard', True):
             step_callbacks = kwargs.get('step_callbacks', [])
@@ -132,6 +214,11 @@ class BaseResearchAgent(CodeAgent):
             **kwargs
         )
         
+    def _step_stream(self, memory_step):
+        # final-answer checks run before the step is added to memory; they find it here
+        self._current_step = memory_step
+        yield from super()._step_stream(memory_step)
+
     def before_delegation(self, task: str, kwargs: dict):
         """Hook, run in code before the model sees a delegated task. Returns (task, refusal).
 

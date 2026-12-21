@@ -16,6 +16,13 @@ import re
 from typing import Dict, Any, Optional, List
 from smolagents import Tool
 
+from ...paper_workspace import paper_facts
+
+# Text a paper must have (characters without LaTeX commands, all sections together). It was 15,000, about five
+# pages: more than an honest account of one small experiment needs, and a paper refused for being too short
+# can only be lengthened with material the experiment did not produce. 6,000 is about two pages.
+MIN_CONTENT_CHARS = 6000
+
 
 class LaTeXContentVerificationTool(Tool):
     name = "latex_content_verification_tool"
@@ -103,7 +110,7 @@ class LaTeXContentVerificationTool(Tool):
             file_checks = self._check_required_files(os.path.dirname(file_path))
             section_analysis = self._analyze_sections(expanded)
             section_analysis["input_files_missing"] = missing_inputs
-            content_quality = self._assess_content_quality(expanded, section_analysis)
+            content_quality = self._assess_content_quality(expanded, section_analysis, os.path.dirname(file_path))
             overall_assessment = self._overall_assessment(file_checks, section_analysis, content_quality)
             
             result = {
@@ -209,7 +216,7 @@ class LaTeXContentVerificationTool(Tool):
         section_patterns = {
             "abstract": (r'\\begin{abstract}(.*?)\\end{abstract}', re.DOTALL),
             "introduction": (r'\\section\*?{Introduction}(.*?)(?=\\section|\Z)', re.DOTALL | re.IGNORECASE),
-            "methodology": (r'\\section\*?{(?:Method[s|ology]|Approach)}(.*?)(?=\\section|\Z)', re.DOTALL | re.IGNORECASE),
+            "methodology": (r'\\section\*?{(?:Methods?|Methodology|Approach|Experimental Setup)}(.*?)(?=\\section|\Z)', re.DOTALL | re.IGNORECASE),
             "results": (r'\\section\*?{Results}(.*?)(?=\\section|\Z)', re.DOTALL | re.IGNORECASE),
             "discussion": (r'\\section\*?{(?:Discussion|Conclusion)}(.*?)(?=\\section|\Z)', re.DOTALL | re.IGNORECASE),
             "related_work": (r'\\section\*?{Related Work}(.*?)(?=\\section|\Z)', re.DOTALL | re.IGNORECASE)
@@ -243,7 +250,7 @@ class LaTeXContentVerificationTool(Tool):
                 }
         
         sections["total_content_chars"] = total_content_chars
-        sections["meets_length_requirement"] = total_content_chars > 15000
+        sections["meets_length_requirement"] = total_content_chars > MIN_CONTENT_CHARS
         
         return sections
     
@@ -294,12 +301,26 @@ class LaTeXContentVerificationTool(Tool):
         
         return min(score, 1.0)
     
-    def _assess_content_quality(self, content: str, section_analysis: Dict) -> Dict[str, Any]:
-        """Assess overall content quality."""
+    def _figures_expected(self) -> int:
+        """How many figures a paper must show: the experiment's own, at most 3.
+
+        The old rule was "at least 3", whatever the experiment produced. An experiment with two plots could
+        never pass, and the only way to satisfy the rule was to invent a third figure.
+        """
+        try:
+            facts = paper_facts(self.working_dir) if self.working_dir else None
+        except Exception:
+            facts = None
+        return min(3, len(facts["figures"])) if facts else 3
+
+    def _assess_content_quality(self, content: str, section_analysis: Dict, tex_dir: Optional[str] = None) -> Dict[str, Any]:
+        """Assess overall content quality. `tex_dir`: folder of the .tex file; figure paths are relative to it."""
         quality = {}
         
         # Check for placeholder title
-        title_match = re.search(r'\\title\{([^}]+)\}', content)
+        # \icmltitle is the title command of the ICML template, which is the default. Looking for \title only
+        # reported "no title" for every paper made with the template.
+        title_match = re.search(r'\\(?:icml)?title\{([^}]+)\}', content)
         if title_match:
             title = title_match.group(1).strip()
             quality["has_title"] = True
@@ -318,16 +339,14 @@ class LaTeXContentVerificationTool(Tool):
         # Validate figure files exist
         missing_figures = []
         existing_figures = []
-        base_dir = self.working_dir if self.working_dir else "."
-        
+        # pdflatex resolves figure paths from the folder of final_paper.tex (paper_workspace/), not from the
+        # workspace root; checked from the root, every figure of the paper counted as missing.
+        base_dirs = [d for d in (tex_dir, self.working_dir) if d] or ["."]
+
         for fig_path in figure_matches:
-            # Handle both relative and absolute paths
-            if not fig_path.startswith('/'):
-                full_path = os.path.join(base_dir, fig_path)
-            else:
-                full_path = fig_path
-                
-            if os.path.exists(full_path):
+            candidates = [fig_path] if os.path.isabs(fig_path) else [os.path.join(d, fig_path) for d in base_dirs]
+
+            if any(os.path.exists(c) for c in candidates):
                 existing_figures.append(fig_path)
             else:
                 missing_figures.append(fig_path)
@@ -353,7 +372,7 @@ class LaTeXContentVerificationTool(Tool):
         
         if input_matches:
             # Load content from included files
-            base_dir = self.working_dir if self.working_dir else "."
+            base_dir = tex_dir or (self.working_dir if self.working_dir else ".")
             for input_file in input_matches:
                 input_path = os.path.join(base_dir, input_file + ".tex" if not input_file.endswith(".tex") else input_file)
                 if os.path.exists(input_path):
@@ -376,7 +395,7 @@ class LaTeXContentVerificationTool(Tool):
         quality["unique_citation_keys"] = list(cited_keys)
         
         # Validate bibliography file if it exists - CRITICAL for citation coordination
-        bib_validation = self._validate_bibliography(cited_keys)
+        bib_validation = self._validate_bibliography(cited_keys, tex_dir)
         quality.update(bib_validation)
         
         # NEW: Citation coordination validation
@@ -390,7 +409,7 @@ class LaTeXContentVerificationTool(Tool):
             section_analysis["meets_length_requirement"],
             quality["has_figures"],
             quality["all_figures_exist"],  # All referenced figures must exist
-            quality["figure_count"] >= 3,  # NEW: Require minimum 3 figures for academic papers
+            quality["figure_count"] >= self._figures_expected(),
             quality["has_citations"],
             quality.get("bib_file_valid", False),  # Bibliography must be valid
             quality["citation_coordination_valid"],  # NEW: No missing/placeholder citations
@@ -401,7 +420,7 @@ class LaTeXContentVerificationTool(Tool):
         
         return quality
     
-    def _validate_bibliography(self, cited_keys: set) -> Dict[str, Any]:
+    def _validate_bibliography(self, cited_keys: set, tex_dir: Optional[str] = None) -> Dict[str, Any]:
         """Validate that .bib file contains entries for cited keys."""
         bib_validation = {
             "bib_file_valid": False,
@@ -414,8 +433,11 @@ class LaTeXContentVerificationTool(Tool):
             bib_validation["bib_file_valid"] = True  # No citations to validate
             return bib_validation
         
+        # references.bib is next to final_paper.tex (paper_workspace/); the workspace root is the older place
         base_dir = self.working_dir if self.working_dir else "."
         bib_path = os.path.join(base_dir, "references.bib")
+        if tex_dir and os.path.exists(os.path.join(tex_dir, "references.bib")):
+            bib_path = os.path.join(tex_dir, "references.bib")
         
         if not os.path.exists(bib_path):
             bib_validation["missing_citations"] = list(cited_keys)
@@ -493,7 +515,7 @@ class LaTeXContentVerificationTool(Tool):
         criteria["valid_bibliography"] = content_quality.get("bib_file_valid", False)
         
         # Figure quantity and quality requirements
-        criteria["sufficient_figures"] = content_quality.get("figure_count", 0) >= 3
+        criteria["sufficient_figures"] = content_quality.get("figure_count", 0) >= self._figures_expected()
         
         # Check for placeholder title
         criteria["has_proper_title"] = (
@@ -527,7 +549,8 @@ class LaTeXContentVerificationTool(Tool):
         
         # Content recommendations
         if not section_analysis["meets_length_requirement"]:
-            recommendations.append(f"Expand content - current: {section_analysis['total_content_chars']} chars, need: >15,000 chars")
+            recommendations.append(f"Expand content - current: {section_analysis['total_content_chars']} chars, need: >{MIN_CONTENT_CHARS:,} chars. Add explanation, "
+                                   "not numbers or experiments that were not run")
         if section_analysis.get("input_files_missing"):
             recommendations.append("Referenced but missing section files (\\input): "
                                    + ", ".join(section_analysis["input_files_missing"])
