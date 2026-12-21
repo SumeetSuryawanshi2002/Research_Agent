@@ -90,3 +90,21 @@ class ReviewerAgent(BaseResearchAgent):
         
         # Resume memory if possible
         self.resume_memory()
+
+    def before_delegation(self, task: str, kwargs: dict):
+        """There must be a paper to review; without one the manager is told at once."""
+        if not self.workspace_dir:
+            return task, None
+        from ..paper_workspace import NOT_STARTED, find_paper
+        paper = find_paper(self.workspace_dir)
+        if not any(kind in paper for kind in ('pdf', 'tex')):
+            return task, (
+                f"{NOT_STARTED}: there is no paper to review. Neither paper_workspace/ nor the workspace root holds "
+                "final_paper.tex or final_paper.pdf, so the writeup stage has not produced one. Nothing was "
+                "reviewed. Do not call this agent again before writeup_agent reports a compiled paper; if the "
+                "writeup failed, say so in your final answer."
+            )
+        task += "\n\n## PAPER FILES (found on disk before you started)\n" + "\n".join(
+            f"- {kind}: {location}" for kind, location in sorted(paper.items())
+        )
+        return task, None

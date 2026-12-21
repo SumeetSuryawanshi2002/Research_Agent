@@ -15,6 +15,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 import requests
 import xml.etree.ElementTree as ET
 from typing import List, Dict, Any, Optional
@@ -64,6 +65,14 @@ class CitationSearchTool(Tool):
                           "• 'semantic_scholar': Search only Semantic Scholar (broader coverage, includes journals/conferences)\n" +
                           "• 'both': Search both databases for comprehensive results (recommended for literature reviews)",
             "nullable": True
+        },
+        "bib_file": {
+            "type": "string",
+            "description": "Optional .bib file in the workspace, e.g. 'paper_workspace/references.bib'. The entries "
+                           "found are appended to it (entries whose key is already there are skipped) and the "
+                           "result is a short report instead of the full records. Use this to build the "
+                           "bibliography: no JSON parsing or file writing is needed afterwards.",
+            "nullable": True
         }
     }
     
@@ -76,13 +85,53 @@ class CitationSearchTool(Tool):
     
     output_type = "string"
 
-    def __init__(self):
-        """Initialize CitationSearchTool."""
+    def __init__(self, working_dir: Optional[str] = None):
+        """Initialize CitationSearchTool. `working_dir`: the workspace that relative `bib_file` paths belong to."""
         super().__init__()
+        self.working_dir = os.path.abspath(working_dir) if working_dir else None
         self.arxiv_base_url = "http://export.arxiv.org/api/query?"
         self.semantic_scholar_base_url = "https://api.semanticscholar.org/graph/v1/paper/search"
         
-    def forward(self, search_query: str, max_results: int = 10, search_source: str = "both") -> str:
+    def _append_to_bib(self, bib_file: str, bibtex_entries: List[str]) -> Dict[str, Any]:
+        """Append entries to a .bib file inside the workspace, skipping keys it already holds."""
+        base = self.working_dir or os.getcwd()
+        path = os.path.abspath(bib_file if os.path.isabs(bib_file) else os.path.join(base, bib_file))
+        if os.path.commonpath([path, os.path.abspath(base)]) != os.path.abspath(base):
+            raise ValueError(f"bib_file must be inside the workspace: {bib_file}")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        existing = ""
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                existing = fh.read()
+        def title_of(text: str) -> str:
+            match = re.search(r"title\s*=\s*\{(.*?)\}\s*,?\s*$", text, re.M)
+            return re.sub(r"[^a-z0-9]", "", match.group(1).lower()) if match else ""
+
+        known = set(re.findall(r"@\w+\s*\{\s*([^,\s]+)\s*,", existing))
+        titles = {title_of(block) for block in re.split(r"(?m)^(?=@)", existing) if block.strip()}
+        added = []
+        with open(path, "a", encoding="utf-8") as fh:
+            if existing and not existing.endswith("\n"):
+                fh.write("\n")
+            for entry in bibtex_entries:
+                key = self._extract_citation_key(entry)
+                if not key or title_of(entry) in titles:  # the same paper is already there
+                    continue
+                new_key = key
+                for suffix in "bcdefghij":  # another paper by the same author and year: liu2025, liu2025b, ...
+                    if new_key not in known:
+                        break
+                    new_key = key + suffix
+                if new_key in known:
+                    continue
+                fh.write(entry.strip().replace("{" + key + ",", "{" + new_key + ",", 1) + "\n\n")
+                known.add(new_key)
+                titles.add(title_of(entry))
+                added.append(new_key)
+        return {"bib_file": bib_file, "added_keys": added, "total_entries_in_file": len(known)}
+
+    def forward(self, search_query: str, max_results: int = 10, search_source: str = "both",
+                bib_file: Optional[str] = None) -> str:
         """
         Search for academic papers and generate citations.
         
@@ -118,6 +167,21 @@ class CitationSearchTool(Tool):
                 if bibtex:
                     bibtex_entries.append(bibtex)
             
+            if bib_file:
+                saved = self._append_to_bib(bib_file, bibtex_entries)
+                return json.dumps({
+                    "search_query": search_query,
+                    "found": len(citations),
+                    **saved,
+                    "titles": [c.get("title") for c in citations],
+                    "note": (
+                        "Entries were written to the file; cite them with \\cite{key}."
+                        if saved["added_keys"] else
+                        "Nothing new was added: the search returned no papers (or only ones already in the file). "
+                        "Try a shorter or different query; do not invent entries."
+                    ),
+                }, indent=2)
+
             result = {
                 "search_query": search_query,
                 "search_source": search_source,
@@ -141,13 +205,33 @@ class CitationSearchTool(Tool):
             }
             return json.dumps(error_result, indent=2)
     
+    _STOP_WORDS = {"a", "an", "and", "the", "of", "in", "on", "for", "to", "with", "by", "or", "is", "are", "at"}
+
+    @classmethod
+    def _arxiv_query(cls, query: str) -> str:
+        """arXiv search expression: every word of the query must occur.
+
+        The query used to be sent as `all:label smoothing`, newest first. arXiv reads that as "label OR
+        smoothing", so the answer was the latest submissions of the day: in a trial 5 of 7 bibliography entries
+        were unrelated papers (video models, text embeddings) for the topics "CIFAR-10" and "model performance".
+        """
+        words = [w for w in re.findall(r"[\w][\w\-\.]*", query) if w.lower() not in cls._STOP_WORDS]
+        # No quotes: arXiv answered all:"CIFAR-10" with nothing and all:CIFAR-10 with the CIFAR-10 papers.
+        return " AND ".join(f"all:{w.rstrip('.')}" for w in words[:8])
+
     def _search_arxiv(self, query: str, max_results: int) -> List[Dict[str, Any]]:
-        """Search arXiv for papers."""
+        """Search arXiv for papers, most relevant first."""
         try:
             # Add small delay to be respectful to arXiv API
             time.sleep(1)
-            
-            url = f"{self.arxiv_base_url}search_query=all:{query}&start=0&max_results={max_results}&sortBy=submittedDate&sortOrder=descending"
+
+            expression = self._arxiv_query(query)
+            if not expression:
+                return []
+            url = self.arxiv_base_url + requests.compat.urlencode({
+                "search_query": expression, "start": 0, "max_results": max_results,
+                "sortBy": "relevance", "sortOrder": "descending",
+            })
             
             headers = {
                 "User-Agent": "Academic-Citation-Tool/1.0 (research-tool)"
@@ -329,8 +413,9 @@ class CitationSearchTool(Tool):
             first_author_last = first_author.split()[-1] if " " in first_author else first_author
             year = citation.get("year", "")
             
-            # Clean author name for key
-            clean_author = re.sub(r'[^\w]', '', first_author_last.lower())
+            # Clean author name for key. Keys are ASCII: BibTeX and \cite{müller2019} do not survive pdflatex.
+            folded = unicodedata.normalize("NFKD", first_author_last).encode("ascii", "ignore").decode("ascii")
+            clean_author = re.sub(r'[^a-z0-9]', '', folded.lower()) or "anon"
             citation_key = f"{clean_author}{year}"
             
             # Choose entry type

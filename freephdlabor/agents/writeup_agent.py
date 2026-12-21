@@ -133,7 +133,9 @@ class WriteupAgent(BaseResearchAgent):
         combined_imports = list(set(default_imports + passed_imports))
         
         # Create success criteria validation function for final_answer_checks
-        def validate_success_criteria(final_answer, memory):
+        # smolagents calls a check as check(final_answer, memory, agent=agent). Without `agent` in the signature
+        # every final answer failed with "unexpected keyword argument 'agent'": this agent could not finish at all.
+        def validate_success_criteria(final_answer, memory, agent=None):
             """Validate success criteria before allowing termination."""
             return self._validate_writeup_success_criteria(final_answer, memory)
         
@@ -156,6 +158,32 @@ class WriteupAgent(BaseResearchAgent):
         # Resume memory if possible
         self.resume_memory()
 
+    def before_delegation(self, task: str, kwargs: dict):
+        """Make sure the paper workspace exists (it is prepared in code) and refuse when there are no results."""
+        if not self.workspace_dir:
+            return task, None
+        from ..paper_workspace import BIBLIOGRAPHY_FILE, NOT_STARTED, PAPER_WORKSPACE, prepare_paper_workspace
+        state = prepare_paper_workspace(self.workspace_dir)
+        if not state["ready"]:
+            return task, (
+                f"{NOT_STARTED}: there are no experiment results to write a paper from. {state['error']} "
+                "No paper was written. Do not call reviewer_agent or proofreading_agent. Run "
+                "experimentation_agent first, or report honestly that the project has no results."
+            )
+        entries = state["bibliography_entries"]
+        task += (
+            "\n\n## PAPER WORKSPACE (checked on disk before you started)\n"
+            f"- Read first: {state['inventory']} (results, every file, every plot, with paths that can be opened)\n"
+            f"- Experiment files: {state['link']}/\n"
+            + (f"- Reading notes from resource_preparation_agent: {state['notes']}\n" if state["notes"] else "")
+            + f"- {PAPER_WORKSPACE}/{BIBLIOGRAPHY_FILE}: "
+            + (f"{entries} BibTeX entries; cite only keys that are in it" if entries > 0 else
+               "no entries. Never write BibTeX entries yourself: LaTeXCompilerTool looks up missing citations "
+               "during compilation, and a paper with few citations is better than one with invented ones")
+            + "\nPath arguments from the manager were checked against the disk; ignore any that differ from these."
+        )
+        return task, None
+
     def _validate_writeup_success_criteria(self, final_answer, memory):
         """
         Validate success criteria before allowing termination.
@@ -176,9 +204,13 @@ class WriteupAgent(BaseResearchAgent):
         # Import here to avoid circular imports
         from ..toolkits.writeup.latex_content_verification_tool import LaTeXContentVerificationTool
         
-        # Check if final_paper.tex exists first
-        tex_path = os.path.join(self.workspace_dir or ".", "final_paper.tex")
-        pdf_path = os.path.join(self.workspace_dir or ".", "final_paper.pdf")
+        # LaTeXGeneratorTool writes into paper_workspace/ by default; older runs wrote to the workspace root.
+        from ..paper_workspace import find_paper
+        paper = find_paper(self.workspace_dir or ".")
+        tex_relative = paper.get("tex", "paper_workspace/final_paper.tex")
+        pdf_relative = paper.get("pdf", os.path.splitext(tex_relative)[0] + ".pdf")
+        tex_path = os.path.join(self.workspace_dir or ".", tex_relative)
+        pdf_path = os.path.join(self.workspace_dir or ".", pdf_relative)
         
         if not os.path.exists(tex_path):
             print("❌ TERMINATION BLOCKED: final_paper.tex does not exist")
@@ -210,7 +242,7 @@ class WriteupAgent(BaseResearchAgent):
             # Use VLM tool to validate PDF (it will check if PDF can be opened and read)
             vlm_tool = VLMDocumentAnalysisTool(model=self.model, working_dir=self.workspace_dir)
             validation_result_str = vlm_tool.forward(
-                file_paths="final_paper.pdf",
+                file_paths=pdf_relative,
                 analysis_focus="pdf_validation"
             )
             
@@ -286,7 +318,7 @@ class WriteupAgent(BaseResearchAgent):
         # Run mandatory verification
         print("🔧 Running LaTeXContentVerificationTool...")
         verification_tool = LaTeXContentVerificationTool(working_dir=self.workspace_dir)
-        verification_result_str = verification_tool.forward("final_paper.tex")
+        verification_result_str = verification_tool.forward(tex_relative)
         
         try:
             import json

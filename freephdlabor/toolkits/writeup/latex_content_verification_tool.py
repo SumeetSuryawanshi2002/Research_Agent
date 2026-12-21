@@ -100,7 +100,7 @@ class LaTeXContentVerificationTool(Tool):
             expanded, missing_inputs = self._expand_inputs(content, os.path.dirname(file_path))
 
             # Perform verification checks
-            file_checks = self._check_required_files()
+            file_checks = self._check_required_files(os.path.dirname(file_path))
             section_analysis = self._analyze_sections(expanded)
             section_analysis["input_files_missing"] = missing_inputs
             content_quality = self._assess_content_quality(expanded, section_analysis)
@@ -147,10 +147,14 @@ class LaTeXContentVerificationTool(Tool):
             }
             return json.dumps(error_result, indent=2)
     
-    def _check_required_files(self) -> Dict[str, Any]:
-        """Check if all required deliverable files exist."""
+    def _check_required_files(self, base_dir: Optional[str] = None) -> Dict[str, Any]:
+        """Check if all required deliverable files exist next to the verified .tex file.
+
+        LaTeXGeneratorTool writes the paper into paper_workspace/; looking only in the workspace root reported
+        a compiled paper as missing.
+        """
         checks = {}
-        base_dir = self.working_dir if self.working_dir else "."
+        base_dir = base_dir or (self.working_dir if self.working_dir else ".")
         
         # Check final_paper.tex
         tex_path = os.path.join(base_dir, "final_paper.tex")

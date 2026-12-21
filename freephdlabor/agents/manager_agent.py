@@ -114,13 +114,15 @@ class ManagerAgent(BaseResearchAgent):
                 model=model,  # Pass original model, they'll wrap it themselves
                 workspace_dir=workspace_dir,
                 name="resource_preparation_agent",
-                description=f"""A comprehensive resource organization agent that prepares complete experimental documentation for WriteupAgent.
+                description=f"""Prepares the paper workspace for WriteupAgent after an experiment has finished.
 
-Key Functions: Locates experiment results folders, creates paper_workspace/ workspace, links experiment data using symlinks/copies, generates complete file structure analysis with descriptions of EVERY file found, creates comprehensive bibliography based on full experimental understanding.
+Done by code before the agent starts, with no path arguments needed: the newest experiment with results is found
+on disk, linked at paper_workspace/experiment_data/, the LaTeX templates are copied, and
+paper_workspace/structure_analysis.txt is written (results, every file, every plot). The agent itself builds the
+bibliography paper_workspace/references.bib with CitationSearchTool.
 
-Key Tools: ExperimentLinkerTool, CitationSearchTool, VLMDocumentAnalysisTool, file editing tools.
-
-Approach: Comprehensive documentation of all experimental artifacts without selectivity. Creates complete file tree structure, reads actual content of every file (VLM for images), and provides complete resource inventory. WriteupAgent can then selectively choose what to use from the comprehensive documentation.
+Its report ends with a "PAPER WORKSPACE STATUS" block read from disk. If no experiment has finished, it answers
+"NOT STARTED" at once.
 
 --- SYSTEM INSTRUCTIONS ---
 {get_resource_preparation_system_prompt()}

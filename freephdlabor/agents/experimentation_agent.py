@@ -30,6 +30,26 @@ def answer_written_after_result(final_answer, memory, agent=None):
     return True
 
 
+def experiment_files_block(result: dict) -> str:
+    """Locations of a finished experiment, taken from RunExperimentTool's result (not from the model's text).
+
+    Twelfth run: the agent's answer named two plot files and no folder. The manager then sent the next agent
+    to an invented "experiment_results/".
+    """
+    lines = ["## EXPERIMENT FILES (attached automatically from the tool result; use these exact paths)"]
+    for label, key in (("Results folder", "results_directory"), ("Script of the best attempt", "best_code_path")):
+        if result.get(key):
+            lines.append(f"- {label}: {result[key]}")
+    for path in (result.get("best_result") or {}).get("plot_paths") or []:
+        lines.append(f"- Plot: {path}")
+    for path in result.get("summary_files") or []:
+        lines.append(f"- Summary: {path}")
+    lines.append(
+        "- Next stage: resource_preparation_agent finds this folder by itself; do not pass it a path you typed."
+    )
+    return "\n".join(lines)
+
+
 class ExperimentationAgent(BaseResearchAgent):
     """
     An agent specialized in running experiments and analyzing results.
@@ -107,6 +127,8 @@ class ExperimentationAgent(BaseResearchAgent):
         kwargs["step_callbacks"] = list(kwargs.get("step_callbacks") or []) + [_step_ended]
         kwargs["final_answer_checks"] = list(kwargs.get("final_answer_checks") or []) + [answer_written_after_result]
 
+        self._run_tool = run_tool
+
         # Initialize BaseResearchAgent with specialized tools
         super().__init__(
             model=model,  # Pass original model, BaseResearchAgent will handle logging
@@ -121,4 +143,13 @@ class ExperimentationAgent(BaseResearchAgent):
         
         # Resume memory if possible
         self.resume_memory()
-    
+
+    def before_delegation(self, task: str, kwargs: dict):
+        self._run_tool.last_success = None  # only a result of THIS delegation is attached to its report
+        return task, None
+
+    def after_delegation(self, report: str) -> str:
+        result = self._run_tool.last_success
+        if not result:
+            return report
+        return f"{report}\n\n{experiment_files_block(result)}"

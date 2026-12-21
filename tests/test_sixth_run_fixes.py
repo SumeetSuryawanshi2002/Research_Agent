@@ -189,7 +189,11 @@ def test_prompts_carry_the_sixth_run_rules():
     assert "json.loads(result)" in WORKER_OPERATING_RULES and "loop guard" in WORKER_OPERATING_RULES
     assert "COMPUTATIONAL ONLY" in IDEATION_OPERATING_RULES and "animals" in IDEATION_OPERATING_RULES
     src = rp.RESOURCE_PREPARATION_INSTRUCTIONS
-    assert "/nfs/roberts" not in src and "FREEPHDLABOR_LATEX_TEMPLATES" in src
+    assert "/nfs/roberts" not in src
+    # since the twelfth run the templates are copied by code, which reads the same setting
+    import inspect
+    from freephdlabor import paper_workspace
+    assert "FREEPHDLABOR_LATEX_TEMPLATES" in inspect.getsource(paper_workspace.copy_latex_templates)
 
 
 def test_launcher_exports_the_template_dir(monkeypatch):

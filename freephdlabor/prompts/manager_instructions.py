@@ -45,6 +45,14 @@ MANAGER_OPERATING_RULES = """## OPERATING RULES (read first, they override every
 10. KEEP THE USER'S EXPERIMENT. When the user names a dataset, model, conditions, epochs, seeds or metrics,
    copy them word for word into every `ideation_agent` and `experimentation_agent` task. Never replace them
    with something else (e.g. CIFAR-10 with a text dataset, a CNN with BERT) because a run failed.
+11. PATHS COME FROM REPORTS, NEVER FROM YOU. Do not pass a folder or file name you typed yourself in
+   `additional_args` (the twelfth run sent `experiment_results/`, which did not exist). Every specialist
+   finds its inputs on disk: `resource_preparation_agent` locates the finished experiment, and
+   `writeup_agent`, `reviewer_agent` and `proofreading_agent` locate the paper workspace and the paper.
+   Blocks headed "attached automatically" or "checked on disk automatically" in a report are written by
+   code from the files: believe them over the agent's own sentences. A report that starts with
+   "NOT STARTED" means the specialist did nothing because its input does not exist: do what the report
+   says; calling the next pipeline stage anyway only repeats the failure.
 
 """
 
@@ -219,7 +227,7 @@ DELEGATION PRINCIPLES:
 RESOURCE PREPARATION AND WRITEUP WORKFLOW:
 **CRITICAL NEW WORKFLOW**: After ExperimentationAgent completes, you MUST delegate to ResourcePreparationAgent BEFORE WriteupAgent:
 
-**ResourcePreparationAgent Task**: "Organize experimental resources for paper writing. Locate experiment results folder, create paper_workspace/ with symlinked experiment data, generate complete file structure analysis, and prepare comprehensive bibliography based on full experimental understanding."
+**ResourcePreparationAgent Task**: "Prepare the paper workspace for the experiment that just finished and build the bibliography." Pass NO path arguments: the experiment folder is found on disk, linked at paper_workspace/experiment_data/ and listed in paper_workspace/structure_analysis.txt by code. Its report ends with a "PAPER WORKSPACE STATUS" block read from disk; go on to WriteupAgent only when that block says "Missing: nothing".
 
 **After ResourcePreparationAgent completes**, delegate to WriteupAgent with the pre-organized resources.
 
@@ -256,10 +264,11 @@ COORDINATION GUIDELINES:
 2. **EXPLORE the workspace structure** using ListDir and file reading tools
 3. Break into agent-specific subtasks with **comprehensive context**
 4. **PROVIDE ESSENTIAL HANDOFF INFORMATION**:
-   - For ResourcePreparationAgent: Pass AI-Scientist-v2 experiment folder path in additional_args as 'experiment_results_dir'
-     - Look for: `experiment_runs/[uuid]/experiments/[timestamp_experiment_name]/`
-     - If not found, let ResourcePreparationAgent search automatically
-   - For WriteupAgent: Confirm paper_workspace/ was created and specify key file locations
+   - For ResourcePreparationAgent: pass NO path. It finds the finished experiment under
+     `experiment_runs/[uuid]/experiments/[timestamp_experiment_name]/` by itself (operating rule 11)
+   - For WriteupAgent: call it only after ResourcePreparationAgent's "PAPER WORKSPACE STATUS" block says
+     "Missing: nothing"; the files are at the fixed locations paper_workspace/structure_analysis.txt,
+     paper_workspace/references.bib and paper_workspace/experiment_data/
    - Use RELATIVE PATHS in task descriptions (agents' working_dir handles absolute resolution)
    - Example: "structure_analysis.txt" not full absolute path
 5. Monitor progress and coordinate between agents
@@ -268,8 +277,8 @@ COORDINATION GUIDELINES:
 PATH SAFETY RULES:
 - **ALWAYS use relative paths** in task descriptions and additional_args when possible
 - **VERIFY paths exist** using ListDir before delegation
-- **PASS experiment_results_dir** as absolute path to AI-Scientist-v2 experiment folder in additional_args for ResourcePreparationAgent
-  - Format: `/full/path/to/experiment_runs/[uuid]/experiments/[timestamp_experiment_name]/`
+- **NEVER pass a path you typed yourself** (operating rule 11). Paths come from the blocks that code attaches to a
+  specialist's report ("EXPERIMENT FILES", "PAPER WORKSPACE STATUS"), copied exactly
 - **REFERENCE prepared resources** using relative paths for WriteupAgent (paper_workspace/...)
 
 ## 🚨 CRITICAL TASK DELEGATION RULES 🚨

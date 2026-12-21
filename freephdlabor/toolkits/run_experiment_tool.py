@@ -79,6 +79,8 @@ class RunExperimentTool(Tool):
         # True from a call until the agent's step ends (ExperimentationAgent resets it). Lets the agent refuse a
         # final_answer that was written in the same code block, i.e. before the result was known.
         self.called_this_step = False
+        # The last successful result, for the agent's report (ExperimentationAgent attaches the real paths).
+        self.last_success = None
 
     # Outcomes that a second launch with the same idea cannot change. A missing package can be installed, so
     # "preflight_failed" and "environment_failure" stay repeatable.
@@ -133,6 +135,8 @@ class RunExperimentTool(Tool):
         key = self._fingerprint(idea_json)
         if key in self._finished:
             earlier = dict(self._finished[key])
+            if earlier.get("status") == "success":
+                self.last_success = earlier
             earlier["repeat_call"] = (
                 "NOT launched again: this idea already ran to an end in this session and the result below is that "
                 "run's result. Running it again cannot change it. Write your final_answer from this result."
@@ -144,6 +148,8 @@ class RunExperimentTool(Tool):
             parsed = json.loads(result)
         except (TypeError, ValueError):
             return result
+        if parsed.get("status") == "success":
+            self.last_success = parsed
         if parsed.get("status") == "success" or parsed.get("failure_kind") in self._FINAL_FAILURES:
             self._finished[key] = parsed
         return result

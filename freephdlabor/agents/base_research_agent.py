@@ -132,11 +132,32 @@ class BaseResearchAgent(CodeAgent):
             **kwargs
         )
         
+    def before_delegation(self, task: str, kwargs: dict):
+        """Hook, run in code before the model sees a delegated task. Returns (task, refusal).
+
+        A refusal (a string) goes back to the manager at once, without a model call: an agent whose inputs do
+        not exist cannot produce them by trying (twelfth run: 34 writeup steps in an empty workspace).
+        """
+        return task, None
+
+    def after_delegation(self, report: str) -> str:
+        """Hook, run in code on the report that goes back to the manager; may attach facts read from disk."""
+        return report
+
+    def managed_report(self, text: str) -> str:
+        """`text` in the shape of a managed agent's report, for answers given without running the model."""
+        name = getattr(self, "name", None) or self.agent_name
+        return f"Here is the final answer from your managed agent '{name}':\n{text}"
+
     def __call__(self, task: str, **kwargs):
         """Called when the manager delegates. The manager's wording may drop settings, so add the user's own text."""
         if self.receives_user_task:
             task = attach_user_task(task, self.workspace_dir)
-        return super().__call__(task, **kwargs)
+        task, refusal = self.before_delegation(task, kwargs)
+        if refusal:
+            print(f"⏭️  {self.agent_name} not started: {refusal.splitlines()[0]}")
+            return self.managed_report(refusal)
+        return self.after_delegation(super().__call__(task, **kwargs))
 
     def create_python_executor(self):
         """

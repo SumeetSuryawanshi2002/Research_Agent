@@ -644,6 +644,77 @@ tests need the runner's packages (`black`, `pypdf`, `torch`, `matplotlib`) and a
 they also need a short folder in `FREEPHDLABOR_E2E_DIR`, because the runner's result paths exceed 260 characters
 under pytest's temporary folder.
 
-Not changed: GPUs 4-7 were almost full during the run (117 MB free on one card, out-of-memory warnings), because
-the private Ollama keeps its models loaded there while experiments train on the same cards. A seed run repeats a
-script that already loops over the task's seeds (about 25 minutes extra in this run).
+Not changed: GPUs 4-7 were almost full during the run (117 MB free on one card, out-of-memory warnings). Checked
+after the run with `nvidia-smi` and `ps`: four `/usr/bin/python3` processes owned by root, started at 10:04 (35
+minutes before the run), hold about 26.8 GB on each of these cards; the private Ollama holds under 5 GB per card.
+They are not ours. Before a run, check that cards 4-7 are free (runbook step 0). A seed run repeats a script that
+already loops over the task's seeds (about 25 minutes extra in this run).
+
+### Twelfth run (2026-12-18 15:59, same task; the experiment worked, no paper was written)
+
+Run `freephdlabor_20261218_155915`. The experiment stage worked end to end for the first time on the node: one
+launch, 8 trainings (4 smoothing values, 2 seeds), a compact result, an honest report (accuracy 0.54 to 0.62, ECE
+0.021 to 0.144). Everything after it failed, and the manager's final answer said that the required files are
+missing. Five faults, in the order they happened:
+
+1. The experimentation agent's answer named two plot files and no folder, so the manager did not know where the
+   results were.
+2. The manager's instructions told it, in two places, to pass `experiment_results_dir` to the resource preparation
+   agent. It typed `experiment_results/`, which did not exist; that agent's instructions said to use the manager's
+   path exactly.
+3. The resource preparation agent wrote the whole job as one code block with `os.symlink` and `open` (its 400-line
+   instructions showed exactly that). It left a dangling link, wrote no inventory and no bibliography, and its
+   `final_answer` ("Successfully organized ... Verified the successful creation of all required files") stood in the
+   same block as the work and was accepted.
+4. The writeup agent could never finish: its answer check was defined as `(final_answer, memory)` and smolagents
+   1.26 calls checks with `agent=...`, so every answer failed with "unexpected keyword argument 'agent'". It also
+   looked for `final_paper.tex` in the workspace root, while the generator writes to `paper_workspace/`. The loop
+   guard ended it at step 34.
+5. The manager then called the reviewer and the proofreader on a paper that did not exist.
+
+Changes:
+
+- `freephdlabor/paper_workspace.py` (new): the part that needs no judgement is done by code. It finds the newest
+  experiment whose `research_summary.json` has a best attempt, links it at `paper_workspace/experiment_data/`
+  (repairs a dangling or wrong link, copies where links are not permitted), copies the LaTeX templates and writes
+  `paper_workspace/structure_analysis.txt` from the files: key files, figures, metric, script output, seed runs,
+  plot paths with the vision model's notes, directory tree. A path given by a model is checked and ignored if it
+  does not exist. `ExperimentLinkerTool` uses it and needs no arguments.
+- `BaseResearchAgent` has two hooks around a delegation: `before_delegation` (may prepare inputs, or answer
+  "NOT STARTED: ..." to the manager without a model call) and `after_delegation` (may attach facts read from disk).
+- Resource preparation agent: the workspace is prepared before the model starts and the task says so; what is left
+  for the model is the bibliography. `citation_search_tool(..., bib_file="paper_workspace/references.bib")` appends
+  the entries itself (no JSON parsing, no `open`). `final_answer` is refused while the link, the inventory or the
+  bibliography file is missing. The report ends with a "PAPER WORKSPACE STATUS" block read from disk. Instructions
+  rewritten: about 4,400 characters instead of about 19,400.
+- Experimentation agent: the report ends with an "EXPERIMENT FILES" block (results folder, best script, plots,
+  summaries) taken from the tool result.
+- Writeup agent: answer check fixed, paper looked for in `paper_workspace/` first, the verification tool checks the
+  PDF and the bibliography next to the `.tex` it verifies. Before it starts, the paper workspace is prepared again
+  (harmless if it exists); without a finished experiment it answers "NOT STARTED".
+- Reviewer and proofreader answer "NOT STARTED" when there is no `final_paper.tex` / `.pdf`.
+- Manager: rule 11 (paths come from reports, never typed; "NOT STARTED" means do what the report says and do not
+  call the next stage), and the two passages that asked for `experiment_results_dir` are gone.
+
+- Citation search (found in the trial below): the arXiv query was sent as `all:label smoothing`, newest first.
+  arXiv reads that as "label OR smoothing", so the answer was that day's submissions: 5 of 7 bibliography entries
+  were unrelated papers (video models, text embeddings), and the model called them relevant. The query is now
+  `all:label AND all:smoothing`, most relevant first. Citation keys are ASCII (`muller2019`, not `müller2019`), a
+  second paper with the same author and year gets `...b` instead of being dropped, and the status block lists every
+  entry's title so that relevance can be judged by the reader.
+
+Tests: `tests/test_twelfth_run_fixes.py` (finding and linking, the inventory, the tools, and the agents with a stub
+model that replays the run's own code blocks: the false "success" is refused, the real paths are attached, the
+later stages do not start). The dangling-link test needs permission to create symbolic links and is skipped on the
+Windows laptop; it runs on the node.
+
+Trial with a real model (laptop, Ollama `qwen3:4b-instruct`, CPU, the manager's call from the run including the
+invented path): 3 steps, 32 minutes, link, inventory and bibliography present, results quoted as printed (ECE
+0.0209 and 0.0251 for epsilon 0.1). The model still put several tool calls into one block. After the search fix the
+same topics return "Does label smoothing mitigate label noise?", "CIFAR-10-Warehouse", "Understanding Model
+Calibration ... (ECE)" and similar (checked against arXiv directly; the agent was not run a second time). The
+writeup, reviewer and proofreading agents were not run with a real model.
+
+Not changed: the agents' permitted imports (`os`, `shutil`, `subprocess`), the Semantic Scholar rate limit (no
+key; every request was refused in the run and in the trial's second check, arXiv answered).
+
