@@ -65,6 +65,8 @@ class LaTeXCompilerTool(Tool):
         self.working_dir = os.path.abspath(working_dir) if working_dir else None
         from ..model_utils import get_raw_model
         self.model = get_raw_model(model)
+        # Outcome of the latest forward() call: {"success", "file", "errors"}; None before the first one.
+        self.last_result = None
 
         # Initialize citation search tool for automated resolution
         try:
@@ -73,8 +75,49 @@ class LaTeXCompilerTool(Tool):
         except ImportError:
             self.citation_search_tool = None
         
-    def forward(self, latex_file_path: str, research_context: str = "", 
+    FAILED_PDF_SUFFIX = ".failed_compile.pdf"
+
+    def forward(self, latex_file_path: str, research_context: str = "",
                 max_fix_iterations: int = 3, force_compile: bool = False) -> str:
+        """Compile, then record the outcome in `self.last_result` for the agent's code-written status.
+
+        pdflatex writes a PDF even when it stops on errors. Left as final_paper.pdf, that half-made file was
+        validated and would have been reviewed as "the paper" (thirteenth run). After a failed compilation it is
+        moved to final_paper.failed_compile.pdf; a successful one removes that file.
+        """
+        result = self._compile(latex_file_path, research_context, max_fix_iterations, force_compile)
+        try:
+            parsed = json.loads(result)
+        except ValueError:
+            return result
+        errors = parsed.get("compilation_errors") or ([parsed["error"]] if parsed.get("error") else [])
+        self.last_result = {
+            "success": bool(parsed.get("success")),
+            "file": latex_file_path,
+            "errors": [str(e)[:300] for e in errors[:3]],
+        }
+        try:
+            tex_path = latex_file_path
+            if self.working_dir and not os.path.isabs(tex_path):
+                tex_path = self._safe_path(tex_path)
+            pdf_path = os.path.splitext(tex_path)[0] + ".pdf"
+            failed_pdf = os.path.splitext(tex_path)[0] + self.FAILED_PDF_SUFFIX
+            if parsed.get("success"):
+                if os.path.exists(failed_pdf):
+                    os.remove(failed_pdf)
+            elif os.path.exists(pdf_path):
+                os.replace(pdf_path, failed_pdf)
+                parsed["note"] = (
+                    f"The PDF of this failed compilation was moved to {os.path.basename(failed_pdf)}; "
+                    f"{os.path.basename(pdf_path)} exists only after a compilation that succeeds."
+                )
+                result = json.dumps(parsed)
+        except Exception:  # e.g. the .tex file does not exist: there is no PDF to move either
+            pass
+        return result
+
+    def _compile(self, latex_file_path: str, research_context: str = "",
+                 max_fix_iterations: int = 3, force_compile: bool = False) -> str:
         """
         Compile LaTeX document to PDF.
         

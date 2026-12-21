@@ -286,7 +286,11 @@ class LaTeXGeneratorTool(Tool):
         # Add bibliography and document ending
         main_content.append("")
         main_content.append("\\bibliography{references}")
-        main_content.append("\\bibliographystyle{plain}")
+        # icml2024.sty loads natbib in author-year mode; the numeric "plain" style stops it with
+        # "Bibliography not compatible with author-year citations". The ICML style file is copied with the template.
+        icml_bst = os.path.join(self.working_dir or ".", "paper_workspace", "icml2024.bst")
+        uses_icml = "{icml2024}" in preamble and os.path.exists(icml_bst)
+        main_content.append("\\bibliographystyle{icml2024}" if uses_icml else "\\bibliographystyle{plain}")
         main_content.append("")
         main_content.append("\\end{document}")
         
@@ -477,7 +481,12 @@ Generate only the LaTeX content for this section."""
 \\usepackage{{booktabs}}
 \\usepackage{{hyperref}}
 
-% Use the ICML 2024 style (comment out for blind review)
+% Make hyperref and algorithmic work together. This line belongs HERE, before icml2024 (which loads the
+% algorithm packages), as in the official example. After them, pdflatex stops with
+% "Command \\theHalgorithm already defined" and no paper can be compiled.
+\\providecommand{{\\theHalgorithm}}{{\\arabic{{algorithm}}}}
+
+% Use the ICML 2024 style (comment out for blind review). It loads algorithm, algorithmic and natbib.
 \\usepackage[accepted]{{icml2024}}
 
 % Math packages
@@ -485,13 +494,6 @@ Generate only the LaTeX content for this section."""
 \\usepackage{{amssymb}}
 \\usepackage{{mathtools}}
 \\usepackage{{amsthm}}
-
-% Algorithm packages
-\\usepackage{{algorithm}}
-\\usepackage{{algorithmic}}
-
-% Make hyperref and algorithmic work together
-\\newcommand{{\\theHalgorithm}}{{\\arabic{{algorithm}}}}
 
 % Running title
 \\icmltitlerunning{{{title}}}

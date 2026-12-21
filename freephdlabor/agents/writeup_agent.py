@@ -35,6 +35,10 @@ from ..prompts.writeup_instructions import get_writeup_system_prompt
 
 
 class WriteupAgent(BaseResearchAgent):
+    # How many final answers may be refused by the success check in one delegation before one is accepted
+    # (and reported as failed). See validate_success_criteria in __init__.
+    MAX_ANSWER_REFUSALS = 2
+
     """
     SPECIALIZED WriteupAgent - Focused on LaTeX writing and compilation with citation support.
 
@@ -135,9 +139,37 @@ class WriteupAgent(BaseResearchAgent):
         # Create success criteria validation function for final_answer_checks
         # smolagents calls a check as check(final_answer, memory, agent=agent). Without `agent` in the signature
         # every final answer failed with "unexpected keyword argument 'agent'": this agent could not finish at all.
+        #
+        # The check is bounded. Thirteenth run: the paper could not compile (a fault in the template), the agent
+        # said so four times, correctly, and was refused each time because there was no valid PDF; it kept
+        # recompiling for 35 minutes until the loop guard ended it. Now the first MAX_ANSWER_REFUSALS answers
+        # that fail the check are refused with the reason, so that a fixable problem gets fixed; the next one is
+        # accepted, and the report carries a "PAPER STATUS" block written by code (after_delegation), so an
+        # accepted answer can never pass a failed paper off as a finished one.
         def validate_success_criteria(final_answer, memory, agent=None):
             """Validate success criteria before allowing termination."""
-            return self._validate_writeup_success_criteria(final_answer, memory)
+            try:
+                passed = self._validate_writeup_success_criteria(final_answer, memory)
+            except Exception as e:
+                self._answer_refusals += 1
+                self._last_refusal = str(e)
+                if self._answer_refusals > self.MAX_ANSWER_REFUSALS:
+                    print(f"⚠️  Success criteria still not met after {self.MAX_ANSWER_REFUSALS} refusals; "
+                          "the answer is accepted and the report is marked as failed.")
+                    return True
+                raise ValueError(
+                    f"{e}\n\nThis was refusal {self._answer_refusals} of {self.MAX_ANSWER_REFUSALS}. Fix the "
+                    "problem named above if you can. If it cannot be fixed, call final_answer again and state "
+                    "what failed with the exact error message: after the last refusal the answer is accepted and "
+                    "reported to the manager as a FAILED writeup. Do not blank or delete lines of "
+                    "final_paper.tex or of the .sty files to make an error go away."
+                )
+            self._last_refusal = None
+            return passed
+
+        self._answer_refusals = 0
+        self._last_refusal = None
+        self._compile_tool = next(t for t in tools if isinstance(t, LaTeXCompilerTool))
         
         # Initialize BaseResearchAgent with specialized tools and system prompt
         # Context management now automatically integrated via BaseResearchAgent
@@ -160,6 +192,9 @@ class WriteupAgent(BaseResearchAgent):
 
     def before_delegation(self, task: str, kwargs: dict):
         """Make sure the paper workspace exists (it is prepared in code) and refuse when there are no results."""
+        self._answer_refusals = 0
+        self._last_refusal = None
+        self._compile_tool.last_result = None
         if not self.workspace_dir:
             return task, None
         from ..paper_workspace import BIBLIOGRAPHY_FILE, NOT_STARTED, PAPER_WORKSPACE, prepare_paper_workspace
@@ -183,6 +218,43 @@ class WriteupAgent(BaseResearchAgent):
             + "\nPath arguments from the manager were checked against the disk; ignore any that differ from these."
         )
         return task, None
+
+    def paper_status(self) -> str:
+        """What exists on disk and how the last compilation ended; written by code, attached to the report."""
+        from ..paper_workspace import find_paper
+        paper = find_paper(self.workspace_dir)
+        compiled = self._compile_tool.last_result
+        lines = ["## PAPER STATUS (checked on disk automatically, not written by the agent)"]
+        lines.append(f"- LaTeX source: {paper.get('tex', 'final_paper.tex does not exist')}")
+        if compiled is None:
+            lines.append("- Compilation: latex_compiler_tool was not run in this delegation")
+        elif compiled["success"]:
+            lines.append("- Compilation: the last run SUCCEEDED")
+        else:
+            lines.append("- Compilation: the last run FAILED. " + " | ".join(compiled["errors"]))
+        lines.append(f"- PDF: {paper.get('pdf', 'final_paper.pdf does not exist')}")
+        ready = "pdf" in paper and "tex" in paper and (compiled is None or compiled["success"])
+        if self._last_refusal:
+            reason = " ".join(self._last_refusal.split())[:400]
+            lines.append(f"- Quality checks: NOT passed after {self._answer_refusals} attempts. Last reason: {reason}")
+        else:
+            lines.append("- Quality checks: passed")
+        if ready and not self._last_refusal:
+            lines.append("- Verdict: PAPER READY")
+        elif ready:
+            lines.append("- Verdict: A PDF EXISTS BUT DID NOT PASS THE QUALITY CHECKS; say so in your final answer.")
+        else:
+            lines.append(
+                "- Verdict: NO COMPILED PAPER. Do not call reviewer_agent or proofreading_agent. Call "
+                "writeup_agent again at most once, quoting the compilation error above in the task; otherwise "
+                "report honestly that the results exist and the paper could not be compiled."
+            )
+        return "\n".join(lines)
+
+    def after_delegation(self, report: str) -> str:
+        if not self.workspace_dir:
+            return report
+        return f"{report}\n\n{self.paper_status()}"
 
     def _validate_writeup_success_criteria(self, final_answer, memory):
         """

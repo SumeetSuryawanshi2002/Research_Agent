@@ -718,3 +718,46 @@ writeup, reviewer and proofreading agents were not run with a real model.
 Not changed: the agents' permitted imports (`os`, `shutil`, `subprocess`), the Semantic Scholar rate limit (no
 key; every request was refused in the run and in the trial's second check, arXiv answered).
 
+### Thirteenth run (2026-12-21 12:06, same task; results and paper workspace worked, the paper did not compile)
+
+Run `freephdlabor_20261221_120610`, partial log up to the end of the writeup agent. The twelfth-run fixes held:
+the experiment report carried the real paths, the resource preparation agent finished in one step ("Missing:
+nothing"), the writeup agent started with real inputs and wrote all sections in 22 minutes. Then 13 steps and 35
+minutes of failed compilations, ended by the loop guard at step 15.
+
+1. Template: the generated `final_paper.tex` defined `\theHalgorithm` after `icml2024` had loaded the algorithm
+   packages. By then the command exists (most likely hyperref defines it when the `algorithm` counter is
+   created; not verified), so the later `\newcommand` stops pdflatex with "Command \theHalgorithm already
+   defined". The official example has the line after hyperref and before `icml2024`. Every paper this fork generated had the fault; no run had reached a
+   compilation before.
+2. The agent's repairs made it worse: it blanked line 1 of `final_paper.tex` (`\documentclass`) several times and a
+   line of `icml2024.sty`.
+3. The agent answered four times, correctly, that the compilation fails with `\theHalgorithm`. Each answer was
+   refused because there was no valid PDF, so it went back to recompiling.
+4. pdflatex leaves a PDF behind when it stops on errors. That file was validated as the paper ("critical issues,
+   no specific details") and would have let the reviewer start.
+
+Changes:
+
+- `latex_generator_tool.py`: the definition is `\providecommand`, placed as in the official example; the algorithm
+  packages are no longer loaded a second time; `\bibliographystyle{icml2024}` instead of `plain` when the ICML
+  style is used (natbib in author-year mode stops on a numeric style).
+- `latex_compiler_tool.py`: records the outcome of the last call (`last_result`); after a failed compilation the
+  leftover PDF is moved to `final_paper.failed_compile.pdf`, so `final_paper.pdf` exists only after a success.
+- Writeup agent: the answer check is bounded. The first two answers that fail it are refused with the reason; the
+  third is accepted. The report ends with a "PAPER STATUS" block written by code (source, result of the last
+  compilation with its first errors, PDF, quality checks, verdict), so an accepted answer cannot pass a failed
+  paper off as finished.
+- Reviewer and proofreader need a compiled `final_paper.pdf`.
+- Manager rule 12: the paper exists only if the status block says "PAPER READY"; after "NO COMPILED PAPER" no
+  review stages, the writeup agent at most once more, then an honest final answer.
+
+Tests: `tests/test_thirteenth_run_fixes.py`. `test_generated_paper_compiles` generates the main document, adds
+small sections with an algorithm, a table and a citation, and runs pdflatex and bibtex; it needs a TeX
+installation, so it is skipped on the laptop and must be run on the node before the next run.
+
+Seen in the same log, not changed: the resource preparation agent's own sentences gave wrong numbers ("93.2%
+accuracy, ECE 0.12, 21 entries"; the status block said 12 entries, the experiment 0.67 to 0.70 and 0.012 to
+0.192), and about half of the 12 bibliography entries are off topic because the model searched generic topics
+("neural network training", "classification accuracy") that its instructions tell it not to use. A failed
+compilation returns the whole pdflatex log to the agent (25,000 to 30,000 input tokens per step).

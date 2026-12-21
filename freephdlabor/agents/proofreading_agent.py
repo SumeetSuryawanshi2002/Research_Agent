@@ -94,12 +94,12 @@ class ProofreadingAgent(BaseResearchAgent):
             return task, None
         from ..paper_workspace import NOT_STARTED, find_paper
         paper = find_paper(self.workspace_dir)
-        if not any(kind in paper for kind in ('tex',)):
+        if "tex" not in paper or "pdf" not in paper:
             return task, (
-                f"{NOT_STARTED}: there is no paper to proofread. Neither paper_workspace/ nor the workspace root holds "
-                "final_paper.tex or final_paper.pdf, so the writeup stage has not produced one. Nothing was "
-                "proofreaded. Do not call this agent again before writeup_agent reports a compiled paper; if the "
-                "writeup failed, say so in your final answer."
+                f"{NOT_STARTED}: there is no compiled paper to proofread. final_paper.tex "
+                f"{'exists' if 'tex' in paper else 'does not exist'} and final_paper.pdf does not exist (a PDF is "
+                "there only after a compilation that succeeds). Nothing was changed. Do not call this agent "
+                "again before writeup_agent reports PAPER READY; if the writeup failed, say so in your final answer."
             )
         task += "\n\n## PAPER FILES (found on disk before you started)\n" + "\n".join(
             f"- {kind}: {location}" for kind, location in sorted(paper.items())

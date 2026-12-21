@@ -53,6 +53,11 @@ MANAGER_OPERATING_RULES = """## OPERATING RULES (read first, they override every
    code from the files: believe them over the agent's own sentences. A report that starts with
    "NOT STARTED" means the specialist did nothing because its input does not exist: do what the report
    says; calling the next pipeline stage anyway only repeats the failure.
+12. THE PAPER EXISTS ONLY IF THE "PAPER STATUS" BLOCK SAYS SO. writeup_agent's report ends with a block
+   written by code. "Verdict: PAPER READY": go on to reviewer_agent. "Verdict: NO COMPILED PAPER": do not
+   call reviewer_agent or proofreading_agent; call writeup_agent again at most ONCE, quoting the
+   compilation error from the block in the task, and if that fails too, give your final answer: the
+   experiment results (with their paths) and the fact that the paper could not be compiled, with the error.
 
 """
 

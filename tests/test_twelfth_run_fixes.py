@@ -401,7 +401,7 @@ def test_writeup_agent_prepares_its_inputs_or_refuses(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("module, cls, kinds", [
     ("reviewer_agent", "ReviewerAgent", ("final_paper.pdf",)),
-    ("proofreading_agent", "ProofreadingAgent", ("final_paper.tex",)),
+    ("proofreading_agent", "ProofreadingAgent", ("final_paper.tex", "final_paper.pdf")),
 ])
 def test_review_stages_do_not_start_without_a_paper(tmp_path, monkeypatch, module, cls, kinds):
     import importlib
@@ -410,7 +410,7 @@ def test_review_stages_do_not_start_without_a_paper(tmp_path, monkeypatch, modul
     model = _Model()
     agent = agent_cls(model=model, workspace_dir=str(tmp_path), name=module, description="d", enable_auto_compaction=False)
     report = agent("Review the research paper on label smoothing.")
-    assert model.prompts == [] and "NOT STARTED: there is no paper" in report
+    assert model.prompts == [] and "NOT STARTED: there is no compiled paper" in report
     os.makedirs(tmp_path / "paper_workspace")
     for name in kinds:
         (tmp_path / "paper_workspace" / name).write_text("x", encoding="utf-8")
