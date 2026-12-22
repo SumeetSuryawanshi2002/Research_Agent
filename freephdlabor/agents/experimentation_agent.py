@@ -30,6 +30,63 @@ def answer_written_after_result(final_answer, memory, agent=None):
     return True
 
 
+MAX_NO_RUN_REFUSALS = 2
+
+
+def experiment_was_run(final_answer, memory, agent=None):
+    """final_answer check: an answer without any call of RunExperimentTool has nothing to report.
+
+    Fourteenth run: "Experiment analysis complete. The experiment design is sound" after eight steps in which
+    RunExperimentTool was never called. The answer is refused twice with the call to make; the third is
+    accepted, and the report then carries a status block that says no experiment was run.
+    """
+    tool = getattr(agent, "_run_tool", None)
+    if tool is None or tool.calls > 0 or getattr(agent, "_results_existed", False):
+        return True
+    if agent._no_run_refusals >= MAX_NO_RUN_REFUSALS:
+        return True
+    agent._no_run_refusals += 1
+    raise ValueError(
+        "final_answer NOT accepted: RunExperimentTool has not been called in this task, so no experiment was "
+        "run and there is nothing to report. A description of the planned experiment is not a result.\n"
+        "Your tools are Python functions that ALREADY EXIST in this environment. They are not modules: never "
+        "write `import` or `from ... import` for a tool, call it directly. In your next code block write "
+        "exactly this and nothing else:\n"
+        "idea = see_file(filename=\"working_idea.json\")\n"
+        "result = RunExperimentTool(idea_json=idea, end_stage=1)\n"
+        "print(result)\n"
+        "(use the end_stage your task names). Then read the printed result and report it with final_answer in a "
+        f"later block. This was refusal {agent._no_run_refusals} of {MAX_NO_RUN_REFUSALS}."
+    )
+
+
+def experiment_status_block(tool) -> str:
+    """For a report without results: what happened, checked in code, and what the manager should do."""
+    lines = ["## EXPERIMENT STATUS (checked automatically, not written by the agent)"]
+    if tool.calls == 0:
+        lines += [
+            "- RunExperimentTool was never called in this delegation: NO EXPERIMENT WAS RUN. Whatever the text "
+            "above says, there are no results, no plots and no files.",
+            "- This is a failure of the agent, not of the idea or the environment. Call experimentation_agent "
+            "ONCE more with the same task and add this sentence: \"Call RunExperimentTool directly; tools are "
+            "functions that already exist and are never imported.\" If that report also has no EXPERIMENT FILES "
+            "block, write an honest final answer.",
+        ]
+    else:
+        failure = tool.last_failure or {}
+        reason = failure.get("failure_kind") or failure.get("status") or "unknown"
+        detail = " ".join(str(failure.get("error") or failure.get("message") or "").split())[:300]
+        lines.append(
+            f"- RunExperimentTool was called {tool.calls} time(s) and none finished with results "
+            f"(last outcome: {reason}{'; ' + detail if detail else ''})."
+        )
+    lines.append(
+        "- Do not call resource_preparation_agent, writeup_agent, reviewer_agent or proofreading_agent: they "
+        "need a finished experiment."
+    )
+    return "\n".join(lines)
+
+
 def experiment_files_block(result: dict) -> str:
     """Locations of a finished experiment, taken from RunExperimentTool's result (not from the model's text).
 
@@ -125,7 +182,10 @@ class ExperimentationAgent(BaseResearchAgent):
             run_tool.called_this_step = False
 
         kwargs["step_callbacks"] = list(kwargs.get("step_callbacks") or []) + [_step_ended]
-        kwargs["final_answer_checks"] = list(kwargs.get("final_answer_checks") or []) + [answer_written_after_result]
+        kwargs["final_answer_checks"] = list(kwargs.get("final_answer_checks") or []) + [
+            answer_written_after_result, experiment_was_run]
+        self._no_run_refusals = 0
+        self._results_existed = False
 
         self._run_tool = run_tool
 
@@ -146,10 +206,24 @@ class ExperimentationAgent(BaseResearchAgent):
 
     def before_delegation(self, task: str, kwargs: dict):
         self._run_tool.last_success = None  # only a result of THIS delegation is attached to its report
+        self._run_tool.last_failure = None
+        self._run_tool.calls = 0
+        self._no_run_refusals = 0
+        # A task about results that already exist (a question, a second look) needs no new run
+        from ..paper_workspace import find_experiment_dir, has_results
+        try:
+            existing = find_experiment_dir(self.workspace_dir) if self.workspace_dir else None
+            self._results_existed = bool(existing and has_results(existing))
+        except Exception:
+            self._results_existed = False
+        if any(r.get("status") == "success" for r in self._run_tool._finished.values()):
+            self._results_existed = True     # an experiment finished earlier in this session
         return task, None
 
     def after_delegation(self, report: str) -> str:
         result = self._run_tool.last_success
-        if not result:
+        if result:
+            return f"{report}\n\n{experiment_files_block(result)}"
+        if self._results_existed:
             return report
-        return f"{report}\n\n{experiment_files_block(result)}"
+        return f"{report}\n\n{experiment_status_block(self._run_tool)}"

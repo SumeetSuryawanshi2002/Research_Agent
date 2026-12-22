@@ -849,3 +849,48 @@ Seen, not changed:
 - `latex_reflection_tool` still reads `references.bib` in its constructor and rewrites sections without the
   experiment's material; it is optional in the new instructions and its output falls under the number check in
   the status block.
+
+### Fourteenth run (2026-12-22, same task; no experiment was run)
+
+First run on commit e7e56db. It ended after eleven minutes with "The project could not be completed as no
+experiment results were produced". Ideation worked. The experimentation agent (qwen3-coder:30b) failed without
+ever starting the runner:
+
+1. Its first code block was `from IdeaStandardizationTool import IdeaStandardizationTool` followed by the tool
+   calls. Tools are functions in the agent's Python, not modules, so the interpreter refused the import and
+   nothing after it ran. The second block wrapped `from RunExperimentTool import RunExperimentTool` in
+   try/except, printed the refusal and went on to write a report. The model concluded that "import restrictions
+   on specialized tools" made the experiment impossible, and even tried `from final_answer import final_answer`.
+2. After eight steps it answered "Experiment analysis complete. The experiment design is sound". No check
+   refused it: `RunExperimentTool` had never been called.
+3. The manager received that text without any sign that nothing had been tried. It did not retry; it called
+   the four later agents one after another, each of which answered "NOT STARTED" without a model call, and
+   then gave an honest final answer. The guards of runs 12 and 13 held; nothing was invented.
+
+Nothing in the thirteenth-run changes caused this; the code model had not written such an import in earlier
+runs. One side effect of those changes showed: the context estimate by characters was about 24% above the size
+the model reported (22,627 estimated, 18,286 sent), so the experimentation agent compacted twice, early.
+
+Changes:
+
+- `workspace_executor.py`: `drop_tool_imports`. An `import` of one of the agent's tools or agents is replaced
+  by a printed note ("... is a tool that already exists; tools are never imported; call it directly") and the
+  rest of the block runs. Other imports are untouched; in `import json, RunExperimentTool` only the tool is
+  taken out. Local executor only (the Docker executor is not used on the node).
+- Experimentation agent: `experiment_was_run`, a final-answer check. An answer in a delegation in which
+  `RunExperimentTool` was not called is refused twice, with the three lines to write; the third is accepted.
+  Not applied when the workspace already holds a finished experiment (a question about existing results).
+- Experimentation agent: a report without results ends with an "EXPERIMENT STATUS" block written by code:
+  either "RunExperimentTool was never called: NO EXPERIMENT WAS RUN, call experimentation_agent once more", or
+  how often the tool was called and the last failure. `RunExperimentTool` counts its calls and keeps the last
+  failure for this.
+- Worker rule 8: tools are functions, never imported. Manager rule 9: an experiment finished only if the
+  report ends with "EXPERIMENT FILES"; after "never called", one retry.
+- `context_compaction.py`: the prompt size the model reported is used when there is one; the count by
+  characters only otherwise.
+
+Tests: `tests/test_fourteenth_run_fixes.py` replays the run's first code block (it now runs the tool) and its
+final answer (refused, then reported as "no experiment was run"). Not tried with a real model.
+
+Seen, not changed: the manager called writeup_agent, reviewer_agent and proofreading_agent although each
+"NOT STARTED" answer told it not to (about two and a half minutes of its own model calls, no other cost).

@@ -826,10 +826,12 @@ class ContextMonitoringCallback:
         it is added to memory, and it is the one holding a failed compile's log), and the right number of
         characters per token.
 
-        Two counts are made and the larger is used:
-        - by characters: system prompt + every step in memory + the step that just ended;
+        Two counts exist:
         - by measurement: the prompt tokens the model reported for the step that just ended, plus what that
-          step adds (its output and its observations).
+          step adds (its output and its observations). Used whenever the model reported a size.
+        - by characters: system prompt + every step in memory + the step that just ended. Used otherwise.
+          Fourteenth run: it came out about 24% above the measured size (22,627 estimated, 18,286 sent), so
+          compaction started early; the measurement is exact for all but the newest step.
         """
         if not self.agent or not hasattr(self.agent, 'memory'):
             return 0
@@ -855,4 +857,4 @@ class ContextMonitoringCallback:
                 len(str(getattr(current_step, 'observations', '') or ''))
             by_measurement = int(measured + added / self.CHARS_PER_TOKEN)
 
-        return max(by_characters, by_measurement)
+        return by_measurement or by_characters

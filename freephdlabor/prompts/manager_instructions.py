@@ -32,9 +32,12 @@ MANAGER_OPERATING_RULES = """## OPERATING RULES (read first, they override every
 8. A specialist failing with a model error (timeout, generation error) is retried ONCE with a shorter,
    one-sentence task. Never replace the specialist's work with files you write yourself
    (paper_workspace/*, references.bib, structure_analysis.txt are produced by the specialists only).
-9. NO PAPER WITHOUT RESULTS. If `experimentation_agent` reports no results, do NOT call
-   resource_preparation_agent or writeup_agent: there is nothing to write up, and the writeup stage then
-   burns 100+ steps on an empty paper. What to do next depends on the reason:
+9. NO PAPER WITHOUT RESULTS. An experiment finished only if the report of `experimentation_agent` ends
+   with an "EXPERIMENT FILES" block. If it ends with an "EXPERIMENT STATUS" block instead, or reports no
+   results, do NOT call resource_preparation_agent, writeup_agent, reviewer_agent or proofreading_agent:
+   there is nothing to write up. What to do next depends on the reason:
+   0) The status block says RunExperimentTool was NEVER CALLED: the agent failed, nothing was tried. Call
+      `experimentation_agent` ONCE more as the block says. Only if that fails too, go to (b).
    a) The IDEA cannot run (not computational, needs a laboratory/animals/patients/surveys, dataset
       unavailable): call `ideation_agent` ONCE more with the failure reason and the instruction "propose a
       purely computational experiment on a public HuggingFace dataset that can run as a Python script on

@@ -25,5 +25,8 @@ WORKER_OPERATING_RULES = """## OPERATING RULES (read first, they override everyt
    have reported so far. Change the approach or write the final answer instead.
 7. `paper_workspace/`, `figures/` and `experiment_data/` are directories: never create them with
    `create_file_with_content`; writing `paper_workspace/<file>` creates the directory for you.
+8. Your tools are Python functions that already exist. They are NOT modules: never write `import X` or
+   `from X import X` for a tool (that includes `final_answer`); call it directly, `result = X(...)`.
+   A refused import of anything else does not mean your tools are unavailable.
 
 """

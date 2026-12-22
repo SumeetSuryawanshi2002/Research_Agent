@@ -81,6 +81,9 @@ class RunExperimentTool(Tool):
         self.called_this_step = False
         # The last successful result, for the agent's report (ExperimentationAgent attaches the real paths).
         self.last_success = None
+        # Calls since the agent's task began and the last result that was not a success (the agent resets both).
+        self.calls = 0
+        self.last_failure = None
 
     # Outcomes that a second launch with the same idea cannot change. A missing package can be installed, so
     # "preflight_failed" and "environment_failure" stay repeatable.
@@ -132,6 +135,7 @@ class RunExperimentTool(Tool):
                 report_model: str = None, end_stage: int = None) -> str:
         """Run the experiment once per idea; a launch that ran to an end is answered from memory."""
         self.called_this_step = True
+        self.calls += 1
         key = self._fingerprint(idea_json)
         if key in self._finished:
             earlier = dict(self._finished[key])
@@ -150,6 +154,8 @@ class RunExperimentTool(Tool):
             return result
         if parsed.get("status") == "success":
             self.last_success = parsed
+        elif isinstance(parsed, dict):
+            self.last_failure = parsed
         if parsed.get("status") == "success" or parsed.get("failure_kind") in self._FINAL_FAILURES:
             self._finished[key] = parsed
         return result

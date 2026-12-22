@@ -5,6 +5,7 @@ This module provides a custom Python executor that runs code in a specified
 workspace directory while maintaining full compatibility with smolagents.
 """
 
+import ast
 import os
 import logging
 from typing import Any, Optional, Dict, List, Tuple
@@ -24,6 +25,59 @@ def default_execution_timeout() -> Optional[int]:
         logging.warning("FREEPHDLABOR_EXEC_TIMEOUT=%r is not a number; running without a time limit", raw)
         return None
     return value if value > 0 else None
+
+
+def drop_tool_imports(code: str, tool_names) -> Tuple[str, List[str]]:
+    """Replace `import` statements of the agent's own tools by a printed note. Returns (code, tool names).
+
+    Tools are functions that already exist in the agent's Python; they are not modules. Fourteenth run: the
+    code model began with `from IdeaStandardizationTool import IdeaStandardizationTool`, the import was refused,
+    and it concluded that "import restrictions on specialized tools" made the experiment impossible. It never
+    called RunExperimentTool, tried `from final_answer import final_answer` and reported an "analysis" after
+    eight steps. An import of a tool now does nothing, and the note tells the model to call the tool directly.
+
+    Only statements that name a tool are touched: `import json` and `from os import path` stay as they are; in
+    `import json, RunExperimentTool` the tool is taken out and `import json` stays.
+    """
+    tool_names = set(tool_names or ())
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code, []                       # the interpreter reports the syntax error itself
+    edits = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Import, ast.ImportFrom)):
+            continue
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in tool_names:
+            tools, kept = [alias.name for alias in node.names if alias.name != "*"] or [node.module], []
+        else:
+            names = [(alias, (alias.name.split(".")[0] if isinstance(node, ast.Import) else alias.name))
+                     for alias in node.names]
+            tools = [name for _, name in names if name in tool_names]
+            kept = [alias for alias, name in names if name not in tool_names]
+        if not tools:
+            continue
+        note = "print(" + repr(
+            "NOTE: " + ", ".join(tools) + (" is a tool" if len(tools) == 1 else " are tools")
+            + " that already exist as Python functions here. Tools are never imported; the import line was "
+            "ignored. Call the tool directly, for example: result = " + tools[0] + "(...)"
+        ) + ")"
+        if kept:
+            node.names = kept
+            note = ast.unparse(node) + "; " + note
+        edits.append((node.lineno, node.col_offset, node.end_lineno, node.end_col_offset, note, tools))
+    if not edits:
+        return code, []
+    found = []
+    for edit in sorted(edits):
+        found.extend(name for name in edit[5] if name not in found)
+    lines = code.split("\n")
+    for lineno, col, end_lineno, end_col, note, _ in sorted(edits, reverse=True):
+        # ast counts columns in UTF-8 bytes
+        first = lines[lineno - 1].encode("utf-8")[:col].decode("utf-8")
+        last = lines[end_lineno - 1].encode("utf-8")[end_col:].decode("utf-8")
+        lines[lineno - 1:end_lineno] = [first + note + last]
+    return "\n".join(lines), found
 
 
 class WorkspacePythonExecutor(LocalPythonExecutor):
@@ -107,6 +161,11 @@ class WorkspacePythonExecutor(LocalPythonExecutor):
             # Change to workspace directory
             os.chdir(self.workspace_dir)
             
+            # A tool is a function that is already there; importing it must not fail the step
+            code_action, imported_tools = drop_tool_imports(code_action, getattr(self, "agent_tool_names", ()))
+            if imported_tools:
+                print(f"ℹ️  Ignored import of tool(s) {', '.join(imported_tools)}; the code runs without it")
+
             # Execute code using parent's implementation
             result = super().__call__(code_action)
             
@@ -144,6 +203,7 @@ class WorkspacePythonExecutor(LocalPythonExecutor):
         Args:
             tools: Dictionary of tools to register
         """
+        self.agent_tool_names = set(tools)   # the agent's tools and managed agents, without Python built-ins
         super().send_tools(tools)
         
     def __getattr__(self, name: str) -> Any:
