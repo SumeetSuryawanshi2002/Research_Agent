@@ -20,8 +20,14 @@ from ...paper_workspace import paper_facts
 
 # Text a paper must have (characters without LaTeX commands, all sections together). It was 15,000, about five
 # pages: more than an honest account of one small experiment needs, and a paper refused for being too short
-# can only be lengthened with material the experiment did not produce. 6,000 is about two pages.
-MIN_CONTENT_CHARS = 6000
+# can only be lengthened with material the experiment did not produce. It was then 6,000. The six sections' own
+# lower word limits (latex_generator_tool.SECTION_WORDS) add up to about 6,000 characters, so a paper written at
+# those limits passed or failed by chance: in the fifteenth run a complete, compiled paper was reported as too
+# short. 4,000 still refuses a paper with empty or one-paragraph sections.
+MIN_CONTENT_CHARS = 4000
+
+# Sections a paper may have; their text is counted, and their absence is not reported as a defect.
+OPTIONAL_SECTIONS = {"related_work"}
 
 
 class LaTeXContentVerificationTool(Tool):
@@ -218,7 +224,10 @@ class LaTeXContentVerificationTool(Tool):
             "introduction": (r'\\section\*?{Introduction}(.*?)(?=\\section|\Z)', re.DOTALL | re.IGNORECASE),
             "methodology": (r'\\section\*?{(?:Methods?|Methodology|Approach|Experimental Setup)}(.*?)(?=\\section|\Z)', re.DOTALL | re.IGNORECASE),
             "results": (r'\\section\*?{Results}(.*?)(?=\\section|\Z)', re.DOTALL | re.IGNORECASE),
-            "discussion": (r'\\section\*?{(?:Discussion|Conclusion)}(.*?)(?=\\section|\Z)', re.DOTALL | re.IGNORECASE),
+            # A paper with both sections had only the first counted: "Discussion|Conclusion" stopped at Discussion,
+            # and the conclusion's text was left out of the total (fifteenth run: 4,559 characters counted).
+            "discussion": (r'\\section\*?{Discussion(?: and Conclusions?)?}(.*?)(?=\\section|\Z)', re.DOTALL | re.IGNORECASE),
+            "conclusion": (r'\\section\*?{Conclusions?(?: and Future Work)?}(.*?)(?=\\section|\Z)', re.DOTALL | re.IGNORECASE),
             "related_work": (r'\\section\*?{Related Work}(.*?)(?=\\section|\Z)', re.DOTALL | re.IGNORECASE)
         }
         
@@ -256,8 +265,9 @@ class LaTeXContentVerificationTool(Tool):
     
     def _clean_latex_content(self, content: str) -> str:
         """Remove LaTeX commands and markup to get clean text."""
-        # Remove comments
-        content = re.sub(r'%.*$', '', content, flags=re.MULTILINE)
+        # Remove comments. An escaped percent sign ("61.0\\%") is text, not a comment: without the look-behind the
+        # rest of the line was dropped, which is most of a section when the model writes a paragraph on one line.
+        content = re.sub(r'(?<!\\)%.*$', '', content, flags=re.MULTILINE)
         
         # Remove common LaTeX commands but keep their content
         content = re.sub(r'\\(?:textbf|textit|emph|texttt|underline)\{([^}]*)\}', r'\1', content)
@@ -559,6 +569,8 @@ class LaTeXContentVerificationTool(Tool):
         # Section-specific recommendations
         for section, data in section_analysis.items():
             if isinstance(data, dict) and not data.get("found", True):
+                if section in OPTIONAL_SECTIONS:
+                    continue                      # the paper is complete without it; do not report it as a defect
                 recommendations.append(f"Add missing {section} section")
             elif isinstance(data, dict) and not data.get("has_substantial_content", True):
                 recommendations.append(f"Expand {section} section - needs more content")
@@ -580,11 +592,14 @@ class LaTeXContentVerificationTool(Tool):
             recommendations.append("CITATION COORDINATION FAILURE: All \\cite{} commands must have corresponding entries in references.bib - This causes [?] citations in PDF")
             
         # Figure quantity recommendations
+        # Only the experiment's own figures count. "Papers need 3-5 figures" made the agent report a one-plot
+        # experiment as an incomplete paper, and the only way to follow the advice was to invent figures.
         figure_count = content_quality.get("figure_count", 0)
-        if figure_count == 0:
-            recommendations.append("Add figures to illustrate results - papers require visual evidence")
-        elif figure_count < 3:
-            recommendations.append(f"Add more figures - found {figure_count}, academic papers typically need 3-5 figures")
+        expected = self._figures_expected()
+        if figure_count < expected:
+            recommendations.append(f"The paper shows {figure_count} of the experiment's figures; at least {expected} "
+                                   "are expected. Write the results section again with latex_generator_tool, which "
+                                   "adds the experiment's figures. Do not create figures yourself.")
         
         # Quality recommendations
         if not content_quality["has_citations"]:

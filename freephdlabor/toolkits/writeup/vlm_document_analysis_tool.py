@@ -266,12 +266,18 @@ class VLMDocumentAnalysisTool(Tool):
             
             # Analyze for publication issues
             publication_issues = self._identify_publication_issues(extracted_data, image_analyses)
-            
+            blocking_issues = [i for i in publication_issues if self.is_definite_issue(i)]
+
             return json.dumps({
                 "status": "success",
                 "analysis_type": "comprehensive_pdf_analysis",
                 "original_text_length": len(extracted_data["text"]),
                 "images_analyzed": len(image_analyses),
+                # publication_ready is what WriteupAgent's closing check reads. Fifteenth run: the check looked for
+                # overall_assessment.publication_ready, which this method never returned, so every compiled paper
+                # was refused with "No specific issues identified".
+                "publication_ready": not blocking_issues,
+                "blocking_issues": blocking_issues,
                 "publication_issues": publication_issues,
                 "reconstructed_text": final_text,
                 "image_analyses": image_analyses,
@@ -788,6 +794,15 @@ VLM Analysis: {vlm_response}
         
         return reconstructed_text
     
+    # Issues that can be seen in the PDF itself: an image that is not there, a citation or reference printed as "?".
+    # The others are guesses from words in the VLM's answer ("missing", "unclear") or from counting question marks,
+    # and are reported as notes: a paper is not refused for them.
+    DEFINITE_ISSUE_MARKS = ("MISSING IMAGE", "Missing citation references detected")
+
+    @classmethod
+    def is_definite_issue(cls, issue: str) -> bool:
+        return any(mark in issue for mark in cls.DEFINITE_ISSUE_MARKS)
+
     def _identify_publication_issues(self, extracted_data: Dict, image_analyses: List[Dict]) -> List[str]:
         """Identify publication quality issues from the analysis."""
         issues = []
@@ -818,10 +833,10 @@ VLM Analysis: {vlm_response}
             issues.append(f"Multiple question marks detected ({question_marks}) - likely missing citations")
         
         # Check for specific citation patterns with question marks
-        citation_patterns = [r'\[\?\]', r'\(\?\)', r'\\cite\{\?\}', r'\\ref\{\?\}']
-        for pattern in citation_patterns:
-            if re.search(pattern, text):
-                issues.append("Missing citation references detected (citation commands with ? marks)")
+        # "??" is what LaTeX prints for an undefined \ref, "[?]" or "(?)" for an undefined \cite
+        citation_patterns = [r'\[\?\]', r'\(\?\)', r'\\cite\{\?\}', r'\\ref\{\?\}', r'\?\?']
+        if any(re.search(pattern, text) for pattern in citation_patterns):
+            issues.append("Missing citation references detected (a citation or reference is printed as '?' in the PDF)")
         
         return issues
     

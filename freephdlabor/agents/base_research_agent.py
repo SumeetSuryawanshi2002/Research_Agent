@@ -213,7 +213,11 @@ class BaseResearchAgent(CodeAgent):
             planning_interval=planning_interval,  # Enable planning if specified
             **kwargs
         )
-        
+        # smolagents sets agent_name to the class name ("WriteupAgent") in its constructor. Every step backup then
+        # carried the class name, and the control panel, which looks for "writeup_agent", counted 0 steps for every
+        # agent (fifteenth run: Experiments and Resources shown as not done while the paper was being written).
+        self.agent_name = agent_name
+
     def _step_stream(self, memory_step):
         # final-answer checks run before the step is added to memory; they find it here
         self._current_step = memory_step

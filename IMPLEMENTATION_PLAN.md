@@ -894,3 +894,67 @@ final answer (refused, then reported as "no experiment was run"). Not tried with
 
 Seen, not changed: the manager called writeup_agent, reviewer_agent and proofreading_agent although each
 "NOT STARTED" answer told it not to (about two and a half minutes of its own model calls, no other cost).
+
+### Fifteenth run (2026-12-23 11:31, same task; experiment and paper worked, log read while the write-up was ending)
+
+First run on commit 0379bdf, and the first with Phoenix tracing on (registered with the API key; no export
+failures in the log). After 2 h 18 min: ideation 18 min, experiment 82 min (3 working attempts of 7, all 8
+runs trained), resources 12 min, write-up 24 min so far. The fourteenth-run fixes held: the experimentation
+agent called `RunExperimentTool` in its first step. The paper compiled at the first attempt, which is the first
+time the template and the section layout of run 13 were seen working on the node.
+
+Means reported by the script (accuracy / ECE): epsilon 0.0 0.6062 / 0.0794, 0.05 0.6103 / 0.0444,
+0.1 0.6002 / 0.0204, 0.2 0.5805 / 0.0517. The agent's answer quoted them correctly.
+
+What went wrong:
+
+1. The write-up agent's answer was refused with "No specific issues identified, but PDF marked as not
+   publication-ready". The closing check read `overall_assessment.publication_ready` from the PDF checker;
+   the checker (`_analyze_pdf_comprehensively`) never returned that field. No compiled paper could pass, and
+   after two refusals every write-up would be reported to the manager as failed. No earlier run had reached
+   this check with a compiled paper, and no test called it.
+2. The content check would have failed next: 4,559 characters counted against a floor of 6,000. The pattern
+   `Discussion|Conclusion` stopped at the discussion, so the conclusion was never counted; text after an
+   escaped percent sign (`60.6\%`) was dropped as a LaTeX comment, which is most of a paragraph written on one
+   line. Its advice asked for a related-work section and "3-5 figures", which this pipeline does not make.
+3. The bibliography has no paper on label smoothing. That search returned "found: 0, try a shorter or
+   different query" because arXiv timed out and Semantic Scholar was rate-limited (as in every search of the
+   run). The agent went on to the next topic. Each source was also asked for half the papers only, so a search
+   for 4 gave 2. Of 13 entries most are off topic ("SGD optimizer" found plant-disease and brain-tumour papers).
+4. The control panel showed Ideation "done · 0 steps", Experiments and Resources as not started, and
+   "Experiment results: not yet". smolagents sets `agent_name` to the class name in its constructor, after
+   `BaseResearchAgent` had set it, so step backups carried "WriteupAgent" and the panel, which looks for
+   "writeup_agent", counted no steps for anyone. The results row looked for `experiment_results.json`; the
+   runner writes `research_summary.json`.
+5. One repeat run with another seed stopped with "CUDA error: out of memory" at 12:15: something else was
+   using one of the cards 4-7. The best attempt and the other repeat were not affected.
+
+Changes:
+
+- Write-up agent: the closing check opens the PDF itself (PyMuPDF) and refuses one that cannot be opened. It
+  then reads `publication_ready` and `blocking_issues`, which the checker now returns. A paper is refused
+  only for what can be seen in the PDF: an image that is not there, a citation or reference printed as "?"
+  ("[?]", "(?)", "??"). The checker's guesses (words such as "missing" or "unclear" in the VLM's answer, more
+  than three question marks in the text) are printed as notes. A checker that cannot run (no VLM, an error
+  inside it) is reported and does not fail the paper.
+- Content check: the conclusion is a section of its own and is counted; an escaped percent sign is text; the
+  floor is 4,000 characters (the six sections' lower word limits add up to about 6,000, so a paper written at
+  those limits passed or failed by chance). No advice for a missing related-work section; the figure advice
+  names the experiment's own figures and says not to create any.
+- Citation search: a failed arXiv request is tried once more; arXiv is asked for the full number of papers
+  and Semantic Scholar's answer takes its half when there is one; a search in which a source could not be
+  reached returns `sources_not_reached`, and when nothing was found `search_failed: true` with the note "THE
+  SEARCH DID NOT RUN ... call this tool once more with the same search_query". The resource agent's
+  instructions say the same.
+- `BaseResearchAgent` sets `agent_name` again after the smolagents constructor. The panel reads runs already
+  on disk by turning class names into agent names (`agent_label`), and lists `research_summary.json` as the
+  experiment's results (once: not the paper workspace's link to it).
+
+Tests: `tests/test_fifteenth_run_fixes.py` (19). The closing check is run on real PDFs made with PyMuPDF, with
+the VLM's answer scripted; the panel's step count is checked on a manager and a worker run with a scripted
+model. Not tried with a real model or on the node.
+
+Seen, not changed: Semantic Scholar refused every request, so the bibliography comes from arXiv alone, and the
+topics the agent chooses ("SGD optimizer", "data augmentation") bring unrelated papers; the runner's figure
+script was rejected twice for typed-in numbers before the fallback copied the experiment's own plot (as in
+run 13); one experiment GPU was in use by another process.

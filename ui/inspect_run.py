@@ -11,6 +11,9 @@ from typing import Any, Dict, List, Optional
 
 TEXT_EXT = {".md", ".txt", ".py", ".json", ".jsonl", ".yaml", ".yml", ".tex", ".bib", ".log", ".csv", ".cfg", ".toml", ".sh", ".html", ".out", ".err"}
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp"}
+# The experiment runner (AI-Scientist-v2) writes research_summary.json; it never wrote experiment_results.json, so
+# the panel showed "Experiment results: not yet" for every run.
+EXPERIMENT_RESULT_FILES = {"research_summary.json", "experiment_results.json"}
 MAX_TEXT = 400_000
 
 
@@ -72,6 +75,18 @@ def _agent_from_path(base: Path, path: Path) -> str:
 
 
 MANAGER = "manager_agent"
+_CLASS_NAME = re.compile(r"[A-Z][A-Za-z0-9]*Agent")
+
+
+def agent_label(value: Any) -> Any:
+    """`ResourcePreparationAgent` -> `resource_preparation_agent`; any other value is returned as it is.
+
+    Until the fifteenth run (2026-12-23) step backups carried the agent's class name, because smolagents overwrote
+    `agent_name` in its constructor. Runs that are already on disk are read with the names the panel uses.
+    """
+    if isinstance(value, str) and _CLASS_NAME.fullmatch(value):
+        return re.sub(r"(?<!^)(?=[A-Z])", "_", value).lower()
+    return value
 _AGENT_CALL = re.compile(r"\b([a-z][a-z0-9_]*_agent)\s*\(")
 _STRING = re.compile(r'("""|\'\'\'|"|\')(.*?)\1', re.S)
 _CALL = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
@@ -192,7 +207,7 @@ def steps(base: Path, limit: int = 500) -> List[Dict[str, Any]]:
             data = line.get("data") or {}
             timing = data.get("timing") or {}
             start, end = timing.get("start_time"), timing.get("end_time")
-            agent = line.get("agent")
+            agent = agent_label(line.get("agent"))
             if not agent:
                 if calls is None:
                     calls = _llm_call_times(base)
@@ -409,7 +424,8 @@ def deliverables(base: Path) -> Dict[str, Any]:
 
     paper: the compiled paper (paper_workspace/final_paper.pdf by convention; otherwise the newest PDF the
     run produced, ignoring downloaded literature). idea: working_idea.json. reviews: reviewer/proofreading
-    reports. experiments: experiment_results.json files. figures: number of images outside input dirs.
+    reports. experiments: the experiment runner's research_summary.json (results of the best attempt), and
+    experiment_results.json where a run wrote one. figures: number of images outside input dirs.
     """
     out: Dict[str, Any] = {"paper": None, "latex": None, "idea": None, "reviews": [], "experiments": [], "figures": 0, "pdfs": []}
     if not base.is_dir():
@@ -430,14 +446,20 @@ def deliverables(base: Path) -> Dict[str, Any]:
         idea = found[0] if found else idea
     if idea.is_file():
         out["idea"] = _rel(base, idea)
+    seen_results: set = set()
     for p in sorted(base.rglob("*"), key=lambda p: p.stat().st_mtime if p.is_file() else 0, reverse=True):
         if not p.is_file() or not _is_output(base, p):
             continue
         name = p.name.lower()
         if p.suffix.lower() in (".md", ".json", ".txt") and ("review" in name or "proofread" in name) and "memory" not in name:
             out["reviews"].append(_rel(base, p))
-        elif name == "experiment_results.json":
-            out["experiments"].append(_rel(base, p))
+        elif name in EXPERIMENT_RESULT_FILES:
+            real = os.path.realpath(p)             # other folders link to the same experiment folder
+            if "paper_workspace" in p.relative_to(base).parts:
+                continue                           # the paper's link to (or copy of) the experiment
+            if real not in seen_results:
+                seen_results.add(real)
+                out["experiments"].append(_rel(base, p))
         elif p.suffix.lower() in IMAGE_EXT:
             out["figures"] += 1
     out["reviews"] = out["reviews"][:10]

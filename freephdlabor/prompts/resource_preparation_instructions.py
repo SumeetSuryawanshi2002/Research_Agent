@@ -50,8 +50,10 @@ result = citation_search_tool(search_query="label smoothing", max_results=4,
 print(result)
 ```
 The result lists `added_keys` and `total_entries_in_file`. If `added_keys` is empty, that search found
-nothing new: go on to the next topic (try a shorter phrase once). Never write a BibTeX entry yourself and
-never invent a paper, an author or a year.
+nothing new: go on to the next topic (try a shorter phrase once). If the result says `"search_failed": true`,
+the search did not run (timeout, rate limit): call the tool ONCE more with the same `search_query` before you
+go on; the method studied must not be left without an entry because of one timeout. Never write a BibTeX entry
+yourself and never invent a paper, an author or a year.
 
 Step 5. If every search came back empty (no network, rate limits), the file still exists, with no entries:
 the first search created it. Do not fill it by hand. Say in your answer that no citations could be retrieved

@@ -145,15 +145,21 @@ class CitationSearchTool(Tool):
         """
         try:
             citations = []
-            
-            if search_source in ["arxiv", "both"]:
-                arxiv_results = self._search_arxiv(search_query, max(1, max_results // 2) if search_source == "both" else max_results)
-                citations.extend(arxiv_results)
+            self._failures = []          # sources that could not be asked, with the reason (see _source_failed)
+            half = max(1, max_results // 2)
 
+            arxiv_results, ss_results = [], []
+            if search_source in ["arxiv", "both"]:
+                # Ask arXiv for the full number: when Semantic Scholar is rate-limited (every search of the
+                # fifteenth run) its half of the answer would otherwise stay empty.
+                arxiv_results = self._search_arxiv(search_query, max_results)
             if search_source in ["semantic_scholar", "both"]:
-                ss_results = self._search_semantic_scholar(search_query, max(1, max_results // 2) if search_source == "both" else max_results)
-                citations.extend(ss_results)
-            
+                ss_results = self._search_semantic_scholar(search_query, half if search_source == "both" else max_results)
+            if search_source == "both":
+                arxiv_results = arxiv_results[:max(half, max_results - len(ss_results))]
+            citations.extend(arxiv_results)
+            citations.extend(ss_results)
+
             # Remove duplicates based on title similarity
             citations = self._deduplicate_citations(citations)
             
@@ -169,17 +175,26 @@ class CitationSearchTool(Tool):
             
             if bib_file:
                 saved = self._append_to_bib(bib_file, bibtex_entries)
+                if saved["added_keys"]:
+                    note = "Entries were written to the file; cite them with \\cite{key}."
+                elif self._failures and not citations:
+                    # "found: 0" after a timeout was read as "no such papers": the main topic of the fifteenth
+                    # run's paper ("label smoothing") ended up without a single entry.
+                    note = ("THE SEARCH DID NOT RUN (" + "; ".join(self._failures) + "). This says nothing about "
+                            "whether papers exist. Call this tool ONCE more with the same search_query. If it "
+                            "fails again, go on, and say in your final answer that this topic has no entry. "
+                            "Do not invent entries.")
+                else:
+                    note = ("Nothing new was added: the search returned no papers (or only ones already in the "
+                            "file). Try a shorter or different query; do not invent entries.")
                 return json.dumps({
                     "search_query": search_query,
                     "found": len(citations),
                     **saved,
                     "titles": [c.get("title") for c in citations],
-                    "note": (
-                        "Entries were written to the file; cite them with \\cite{key}."
-                        if saved["added_keys"] else
-                        "Nothing new was added: the search returned no papers (or only ones already in the file). "
-                        "Try a shorter or different query; do not invent entries."
-                    ),
+                    **({"search_failed": not citations, "sources_not_reached": list(self._failures)}
+                       if self._failures else {}),
+                    "note": note,
                 }, indent=2)
 
             result = {
@@ -188,6 +203,8 @@ class CitationSearchTool(Tool):
                 "total_results": len(citations),
                 "citations": citations,
                 "bibtex_entries": bibtex_entries,
+                **({"search_failed": not citations, "sources_not_reached": list(self._failures)}
+                   if self._failures else {}),
                 "usage_instructions": {
                     "latex_integration": "Copy BibTeX entries to your .bib file and use \\cite{key} in LaTeX",
                     "citation_keys": [self._extract_citation_key(bibtex) for bibtex in bibtex_entries if bibtex]
@@ -219,32 +236,41 @@ class CitationSearchTool(Tool):
         # No quotes: arXiv answered all:"CIFAR-10" with nothing and all:CIFAR-10 with the CIFAR-10 papers.
         return " AND ".join(f"all:{w.rstrip('.')}" for w in words[:8])
 
-    def _search_arxiv(self, query: str, max_results: int) -> List[Dict[str, Any]]:
-        """Search arXiv for papers, most relevant first."""
-        try:
-            # Add small delay to be respectful to arXiv API
-            time.sleep(1)
+    ARXIV_ATTEMPTS = 2          # a read timeout is usually gone on the second request
+    ARXIV_RETRY_WAIT = 5        # seconds
 
-            expression = self._arxiv_query(query)
-            if not expression:
-                return []
-            url = self.arxiv_base_url + requests.compat.urlencode({
-                "search_query": expression, "start": 0, "max_results": max_results,
-                "sortBy": "relevance", "sortOrder": "descending",
-            })
-            
-            headers = {
-                "User-Agent": "Academic-Citation-Tool/1.0 (research-tool)"
-            }
-            
-            response = requests.get(url, headers=headers, timeout=30)
-            response.raise_for_status()
-            
-            return self._parse_arxiv_response(response.text)
-            
-        except Exception as e:
-            print(f"Warning: arXiv search failed: {e}")
+    def _source_failed(self, source: str, reason: Any) -> None:
+        """Remember that a source could not be asked, so the result can say so instead of "found: 0"."""
+        short = " ".join(str(reason).split())[:160]
+        print(f"Warning: {source} search failed: {short}")
+        if not hasattr(self, "_failures"):
+            self._failures = []
+        self._failures.append(f"{source}: {short}")
+
+    def _search_arxiv(self, query: str, max_results: int) -> List[Dict[str, Any]]:
+        """Search arXiv for papers, most relevant first. A failed request is tried once more."""
+        expression = self._arxiv_query(query)
+        if not expression:
             return []
+        url = self.arxiv_base_url + requests.compat.urlencode({
+            "search_query": expression, "start": 0, "max_results": max_results,
+            "sortBy": "relevance", "sortOrder": "descending",
+        })
+        headers = {"User-Agent": "Academic-Citation-Tool/1.0 (research-tool)"}
+        last_error: Any = None
+        for attempt in range(self.ARXIV_ATTEMPTS):
+            try:
+                # Small delay to be respectful to the arXiv API; longer before the second attempt
+                time.sleep(1 if attempt == 0 else self.ARXIV_RETRY_WAIT)
+                response = requests.get(url, headers=headers, timeout=30)
+                response.raise_for_status()
+                return self._parse_arxiv_response(response.text)
+            except Exception as e:  # noqa: BLE001 - timeout, connection error, HTTP error
+                last_error = e
+                if attempt + 1 < self.ARXIV_ATTEMPTS:
+                    print(f"Warning: arXiv search failed ({type(e).__name__}), trying once more...")
+        self._source_failed("arXiv", last_error)
+        return []
     
     def _search_semantic_scholar(self, query: str, max_results: int) -> List[Dict[str, Any]]:
         """Search Semantic Scholar for papers with rate limiting."""
@@ -285,14 +311,13 @@ class CitationSearchTool(Tool):
             return self._parse_semantic_scholar_response(data)
             
         except requests.exceptions.HTTPError as e:
-            if e.response.status_code == 429:
-                print(f"Warning: Semantic Scholar rate limit exceeded. Try again later.")
-                return []
+            if e.response is not None and e.response.status_code == 429:
+                self._source_failed("Semantic Scholar", "rate limit exceeded")
             else:
-                print(f"Warning: Semantic Scholar HTTP error: {e}")
-                return []
+                self._source_failed("Semantic Scholar", f"HTTP error: {e}")
+            return []
         except Exception as e:
-            print(f"Warning: Semantic Scholar search failed: {e}")
+            self._source_failed("Semantic Scholar", e)
             return []
     
     def _parse_arxiv_response(self, response_text: str) -> List[Dict[str, Any]]:

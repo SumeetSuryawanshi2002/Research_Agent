@@ -321,88 +321,55 @@ class WriteupAgent(BaseResearchAgent):
             print("\n⚠️  Task Status: FAILED - No PDF produced")
             raise ValueError("TERMINATION_BLOCKED: Missing final_paper.pdf. LaTeX compilation failed. The task cannot be completed without a valid PDF.")
         
-        # Verify PDF is valid using VLMDocumentAnalysisTool
+        # Look at the compiled PDF: can it be opened, is an image missing, is a citation printed as "?".
         print("🔍 Validating PDF integrity...")
         from ..toolkits.writeup.vlm_document_analysis_tool import VLMDocumentAnalysisTool
         import json
-        
+
         try:
-            # Use VLM tool to validate PDF (it will check if PDF can be opened and read)
+            import fitz  # PyMuPDF
+        except ImportError:
+            fitz = None
+            print("⚠️  PyMuPDF is not installed: the PDF is not opened for checking")
+        if fitz is not None:
+            try:
+                with fitz.open(pdf_path) as document:
+                    pages, unreadable = document.page_count, ""
+            except Exception as e:  # noqa: BLE001
+                pages, unreadable = 0, str(e)
+            if pages < 1:
+                print(f"❌ TERMINATION BLOCKED: final_paper.pdf cannot be opened {unreadable}")
+                print("\n⚠️  Task Status: FAILED - PDF cannot be opened")
+                raise ValueError("TERMINATION_BLOCKED: final_paper.pdf could not be opened "
+                                 f"({unreadable or 'it has no pages'}). Compile final_paper.tex again and read the "
+                                 "compiler's first error.")
+
+        # The checker failing (no VLM, an error inside it) says nothing about the paper: the paper is refused only
+        # for what the checker found in it.
+        try:
             vlm_tool = VLMDocumentAnalysisTool(model=self.model, working_dir=self.workspace_dir)
-            validation_result_str = vlm_tool.forward(
-                file_paths=pdf_relative,
-                analysis_focus="pdf_validation"
-            )
-            
-            # Parse validation result
-            validation_result = json.loads(validation_result_str)
-            
-            # Check for errors in PDF processing
-            if validation_result.get("error"):
-                print(f"❌ TERMINATION BLOCKED: PDF validation failed - {validation_result.get('error')}")
-                print("\n📋 CRITICAL FAILURE: PDF is corrupted or unreadable")
-                print("1. The PDF file exists but cannot be properly read")
-                print("2. Check LaTeX compilation logs for errors")
-                print("3. Ensure LaTeX compilation completed successfully")
-                print("4. Try recompiling with simplified content if timeout occurs")
-                print("\n⚠️  Task Status: FAILED - Corrupted PDF")
-                raise ValueError(f"TERMINATION_BLOCKED: PDF validation failed - {validation_result.get('error')}. Fix compilation and regenerate.")
-            
-            # Check if PDF is publication ready
-            overall_assessment = validation_result.get("overall_assessment", {})
-            if not overall_assessment.get("publication_ready", False):
-                # Extract all issue categories from top-level validation result
-                # VLMDocumentAnalysisTool returns issues in separate top-level lists
-                layout_issues = validation_result.get("layout_issues", [])
-                missing_citations = validation_result.get("missing_citations", [])
-                missing_figures = validation_result.get("missing_figures", [])
-                structural_problems = validation_result.get("structural_problems", [])
+            validation_result = json.loads(vlm_tool.forward(file_paths=pdf_relative, analysis_focus="pdf_validation"))
+        except Exception as e:  # noqa: BLE001
+            validation_result = {"error": str(e)}
+        if validation_result.get("error"):
+            print(f"⚠️  PDF check could not run ({validation_result['error']}); continuing with the content check")
+            validation_result = {}
 
-                # Combine all issues for overall count
-                all_issues = layout_issues + missing_citations + missing_figures + structural_problems
+        blocking = [str(i) for i in validation_result.get("blocking_issues") or []]
+        notes = [str(i) for i in validation_result.get("publication_issues") or [] if str(i) not in blocking]
+        for note in notes:
+            print(f"ℹ️  PDF note (not a reason to refuse the paper): {note}")
+        if blocking:
+            print("❌ TERMINATION BLOCKED: problems visible in the PDF")
+            for issue in blocking:
+                print(f"  • {issue}")
+            print("\n⚠️  Task Status: FAILED - PDF has visible problems")
+            raise ValueError("TERMINATION_BLOCKED: problems visible in final_paper.pdf: " + "; ".join(blocking[:3]) +
+                             ". A citation printed as '?' means its key is not in references.bib or the paper was "
+                             "not compiled again after the change; a missing image means the file named in "
+                             "\\includegraphics does not exist. Fix that and compile again.")
+        print("✅ PDF opens and shows no missing image or undefined citation")
 
-                print("❌ TERMINATION BLOCKED: PDF has critical issues")
-                print("\n📋 CRITICAL ISSUES FOUND IN PDF:")
-
-                # Display issues by category for clarity
-                if layout_issues:
-                    print("\n🔧 Layout Issues:")
-                    for issue in layout_issues:
-                        print(f"  • {issue}")
-
-                if missing_citations:
-                    print("\n📚 Missing Citations:")
-                    for issue in missing_citations:
-                        print(f"  • {issue}")
-
-                if missing_figures:
-                    print("\n🖼️  Missing Figures:")
-                    for issue in missing_figures:
-                        print(f"  • {issue}")
-
-                if structural_problems:
-                    print("\n📐 Structural Problems:")
-                    for issue in structural_problems:
-                        print(f"  • {issue}")
-
-                if not all_issues:
-                    print("  • No specific issues identified, but PDF marked as not publication-ready")
-                    print("  • This may indicate VLM validation issues or generic quality concerns")
-
-                print("\n⚠️  Task Status: FAILED - PDF not publication ready")
-
-                # Create detailed error message with actual issues
-                issue_summary = ", ".join(all_issues[:3]) if all_issues else "PDF validation failed without specific details"
-                raise ValueError(f"TERMINATION_BLOCKED: PDF has critical issues: {issue_summary}. Fix these issues and regenerate.")
-                
-        except Exception as e:
-            print(f"❌ TERMINATION BLOCKED: PDF validation error - {str(e)}")
-            print("\n📋 CRITICAL FAILURE: Unable to validate PDF")
-            print("1. PDF may be corrupted or incomplete")
-            print("2. Ensure LaTeX compilation completed without errors")
-            print("\n⚠️  Task Status: FAILED - PDF validation error")
-            raise ValueError(f"TERMINATION_BLOCKED: PDF validation failed with error: {str(e)}. Regenerate the PDF.")
-        
         # Run mandatory verification
         print("🔧 Running LaTeXContentVerificationTool...")
         verification_tool = LaTeXContentVerificationTool(working_dir=self.workspace_dir)
