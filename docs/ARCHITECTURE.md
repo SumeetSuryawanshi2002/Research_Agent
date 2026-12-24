@@ -136,18 +136,18 @@ flowchart LR
     end
 
     subgraph V["ReviewerAgent (second model family)"]
-        V1["VLMDocumentAnalysisTool<br/>reads the PDF pages"] --> V2[/"review.md: scores, issues"/]
+        V1["Paper text read from the PDF by code,<br/>experiment output, the task as given"] --> V2[/"reviewer_agent/review_report.md:<br/>review form with scores"/]
     end
 
     subgraph P["ProofreadingAgent"]
-        P1["Language and typo pass"] --> P2["Recompile"] --> P3[/"final paper.pdf"/]
+        P1["Corrections with replace_text"] --> P2["Compiled by code,<br/>put back if it breaks"] --> P3[/"final paper.pdf,<br/>proofreading_report.md"/]
     end
 
     I5 --> DECIDE
     R3 --> DECIDE
     E2 --> DECIDE
     W5 --> DECIDE
-    V2 -- "revise?" --> DECIDE
+    V2 -- "score is reported" --> DECIDE
     P3 --> DONE(["final_answer"])
 
     HUMAN["Human instruction<br/>(panel Control tab -> TCP interrupt port)"] -. "read at next step boundary" .-> DECIDE
@@ -157,8 +157,11 @@ flowchart LR
 
 1. **Manager** reads the task, writes a plan into the workspace and calls a worker. A call blocks
    until the worker returns a text report; the manager decides the next stage from that report and
-   from the files that appeared. Nothing forces the order above: the manager can go back to
-   experimentation after a critical review, or skip resource preparation for a purely analytical idea.
+   from the files that appeared. Up to the experiment the order is the manager's decision. After it,
+   code checks the order at the two places a run can end: a final answer is refused while a stage whose
+   input is on disk has not run (bibliography and paper for an experiment with results, review and
+   proofreading for a compiled paper), and when the manager's run ends without an accepted answer the
+   launcher runs those stages itself.
 2. **Ideation** searches the literature first (arXiv API, Semantic Scholar, and the open web through
    SearXNG), then generates candidate ideas, checks each against the literature for novelty, refines
    the survivor and writes a structured idea JSON.
@@ -173,9 +176,13 @@ flowchart LR
    `toolkits/writeup/`, verifies that every number and figure in the text exists in the results, and
    compiles with pdflatex and bibtex.
 6. **Review** is done by a different model family (Mistral) on purpose, so the paper is not graded by
-   the model that wrote it. It reads the compiled PDF through the vision model and returns scores and
-   a list of problems. The manager decides whether to send the paper back.
-7. **Proofreading** does the final language pass and recompiles. The manager returns `final_answer`.
+   the model that wrote it. Code reads the text of the compiled PDF and gives it to the reviewer with
+   what the experiment printed, the user's request and the defects code found in the paper. The answer
+   is a review form with scores (overall 1 to 10), which code saves to `reviewer_agent/review_report.md`.
+   The score is a result to report: it does not send the paper back.
+7. **Proofreading** corrects the language with exact-text replacements. Code keeps the paper as it was,
+   compiles after the last edit, and puts the kept version back if the corrected one does not compile or
+   lost text. The manager returns `final_answer`.
 
 A human can inject an instruction at any point from the panel's Control tab. It travels over the
 launcher's TCP interrupt port and is appended to the manager's memory at its next step boundary, so

@@ -67,7 +67,8 @@ def main():
     from freephdlabor.model_factory import build_role_models, apply_profile_env, OpenOnlyViolation
     from freephdlabor.utils import initialize_agent_system, save_agent_memory
     from freephdlabor.prompts.manager_instructions import frame_research_task
-    from freephdlabor.user_task import record_user_task
+    from freephdlabor.run_state import has_progress, resume_task, workspace_state_block
+    from freephdlabor.user_task import load_user_tasks, record_user_task
 
     # LiteLLM: drop params a given server does not support instead of failing
     litellm.drop_params = True
@@ -118,14 +119,16 @@ def main():
             print(f"❌ Workspace directory does not exist: {results_base_dir}")
             return 1
         print(f"🔄 Resuming from existing workspace: {results_base_dir}")
-        task = args.task or (
-            "Continue working on the previous research task. Meticulously analyze the existing files, "
-            "then plan how to call the relevant agents to further progress the research task and deliver better research outputs."
-        )
+        # The agents start with an empty memory: what the earlier run produced is read from disk and put into
+        # the task, with the stage to continue at and the request the project started with.
+        earlier = load_user_tasks(results_base_dir)
+        task = resume_task(results_base_dir, args.task, earlier[0] if earlier else None)
     elif args.workspace:
         results_base_dir = os.path.abspath(args.workspace)
         os.makedirs(results_base_dir, exist_ok=True)
         task = frame_research_task(args.task) if args.task else "Continue working on the research task described in the workspace."
+        if has_progress(results_base_dir):
+            task += "\n\n" + workspace_state_block(results_base_dir)
         print(f"📁 Using workspace: {results_base_dir}")
     else:
         task = args.task or (
@@ -140,7 +143,9 @@ def main():
             "via Self-BLEU, factual consistency via rule-based checks, and response quality via ROUGE scores. Target achieving "
             "measurable improvements in response diversity while maintaining quality, with each experimental run completing in under 1 hour."
         )
-        results_base_dir = os.path.join("results", f"freephdlabor_{timestamp}")
+        # Absolute, like the two branches above: agents and their code-written checks run with the workspace
+        # as working directory, where a relative "results/..." would point inside the workspace itself.
+        results_base_dir = os.path.abspath(os.path.join("results", f"freephdlabor_{timestamp}"))
         os.makedirs(results_base_dir, exist_ok=True)
         print(f"📁 Created new workspace: {results_base_dir}")
 
@@ -149,6 +154,7 @@ def main():
     print(f"📁 Active workspace: {results_base_dir}")
     print(f"📝 Task: {task[:100]}{'...' if len(task) > 100 else ''}")
 
+    manager, exit_code = None, 0
     try:
         essential_imports = [
             "json", "os", "posixpath", "ntpath", "sys", "datetime", "uuid", "typing", "pathlib", "shutil",
@@ -189,18 +195,38 @@ def main():
         print("✅ Task finished!")
         print(f"📋 Final Result from ManagerAgent:\n{result}")
         print("=" * 50)
-        print("Saving Agents Memory...")
-        save_agent_memory(manager)
-        print("✅ Memory Saved!")
 
     except Exception as e:  # noqa: BLE001
         print(f"❌ Error during ManagerAgent execution: {e}")
         import traceback
 
         traceback.print_exc()
-        return 1
+        exit_code = 1
 
-    return 0
+    # The manager's final answer is checked against the files on disk before it is accepted. A run can also end
+    # without such an answer (all steps used, a model call of the manager failed). The stages after the experiment
+    # need no decision, so code runs the ones that are open: a compiled paper is reviewed and proofread, an
+    # experiment with results gets its paper.
+    if manager is not None and hasattr(manager, "finish_pipeline_by_code"):
+        try:
+            finished_by_code = manager.finish_pipeline_by_code()
+        except Exception as e:  # noqa: BLE001
+            finished_by_code = []
+            print(f"⚠️  The open stages could not be run by code: {type(e).__name__}: {e}")
+        if finished_by_code:
+            print("\n" + "=" * 50)
+            print("📋 Stages run by code after the manager's run ended: "
+                  + ", ".join(name for name, _ in finished_by_code))
+            for name, report in finished_by_code:
+                print(f"\n--- {name} ---\n{report[-3000:]}")
+            print("=" * 50)
+
+    if manager is not None and exit_code == 0:
+        print("Saving Agents Memory...")
+        save_agent_memory(manager)
+        print("✅ Memory Saved!")
+
+    return exit_code
 
 
 if __name__ == "__main__":

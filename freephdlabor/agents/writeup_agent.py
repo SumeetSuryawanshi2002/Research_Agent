@@ -27,9 +27,8 @@ from ..toolkits.writeup.latex_reflection_tool import LaTeXReflectionTool
 from ..toolkits.writeup.latex_compiler_tool import LaTeXCompilerTool
 from ..toolkits.writeup.latex_content_verification_tool import LaTeXContentVerificationTool
 from ..toolkits.writeup.latex_syntax_checker_tool import LaTeXSyntaxCheckerTool
-from ..toolkits.writeup.vlm_document_analysis_tool import VLMDocumentAnalysisTool  # PDF validation only
 from ..toolkits.general_tools.file_editing.file_editing_tools import (
-    SeeFile, CreateFileWithContent, ModifyFile, ListDir, SearchKeyword, DeleteFileOrFolder
+    SeeFile, CreateFileWithContent, ModifyFile, ReplaceText, ListDir, SearchKeyword, DeleteFileOrFolder
 )
 from ..prompts.writeup_instructions import get_writeup_system_prompt
 
@@ -96,8 +95,10 @@ class WriteupAgent(BaseResearchAgent):
             LaTeXContentVerificationTool(working_dir=workspace_dir),             # Success criteria verification
             LaTeXSyntaxCheckerTool(working_dir=workspace_dir),                   # Document structure validation
 
-            # PDF VALIDATION (1 tool)
-            VLMDocumentAnalysisTool(model=raw_model, working_dir=workspace_dir), # PDF validation and analysis
+            # No vision-model tool here. Sixteenth run: the agent called it on the finished PDF although no
+            # instruction asked for it (304 s, 20,000 characters into its context), and the closing check
+            # called it again each time (457 s and 541 s) to find one "?" that reading the PDF's text finds
+            # in under a second. The PDF is now read by code (paper_workspace.pdf_question_marks).
 
             # NOTE: Citation resolution handled automatically by LaTeXCompilerTool during compilation
             # NOTE: Plotting tools handled by ResourcePreparationAgent (see prep agent for all plotting)
@@ -110,6 +111,9 @@ class WriteupAgent(BaseResearchAgent):
                 SeeFile(working_dir=workspace_dir),
                 CreateFileWithContent(working_dir=workspace_dir),
                 ModifyFile(working_dir=workspace_dir),
+                # one exact piece of text, without line numbers (see_file does not show them, and a miscounted
+                # range in modify_file overwrites the neighbouring paragraph)
+                ReplaceText(working_dir=workspace_dir),
                 ListDir(working_dir=workspace_dir),
                 SearchKeyword(working_dir=workspace_dir),
                 DeleteFileOrFolder(working_dir=workspace_dir),
@@ -196,6 +200,7 @@ class WriteupAgent(BaseResearchAgent):
         self._answer_refusals = 0
         self._last_refusal = None
         self._compile_tool.last_result = None
+        self._compile_tool.last_paper_result = None
         if not self.workspace_dir:
             return task, None
         from ..paper_workspace import BIBLIOGRAPHY_FILE, NOT_STARTED, PAPER_WORKSPACE, prepare_paper_workspace
@@ -222,25 +227,61 @@ class WriteupAgent(BaseResearchAgent):
 
     def paper_status(self) -> str:
         """What exists on disk and how the last compilation ended; written by code, attached to the report."""
-        from ..paper_workspace import find_paper
+        from ..paper_workspace import (find_paper, paper_direction_check, paper_number_check, pdf_question_marks,
+                                       undefined_in_latex_log, _read)
         paper = find_paper(self.workspace_dir)
-        compiled = self._compile_tool.last_result
+        # How the paper stands is read from the last compilation of the paper itself. A section file that the
+        # agent compiled by itself afterwards fails ("Missing \begin{document}"); read as "the last run failed",
+        # that gave the verdict NO COMPILED PAPER for a paper that was compiled and on disk.
+        compiled = self._compile_tool.last_paper_result
+        latest = self._compile_tool.last_result
+        restored = getattr(self, "_restored_files", None)
         lines = ["## PAPER STATUS (checked on disk automatically, not written by the agent)"]
         lines.append(f"- LaTeX source: {paper.get('tex', 'final_paper.tex does not exist')}")
-        if compiled is None:
+        if compiled is None and latest is None:
             lines.append("- Compilation: latex_compiler_tool was not run in this delegation")
+        elif compiled is None:
+            lines.append("- Compilation: latex_compiler_tool was not run on the paper in this delegation (it "
+                         f"compiled {latest['file']}, which is not the paper)")
         elif compiled["success"]:
             lines.append("- Compilation: the last run SUCCEEDED")
         else:
             lines.append("- Compilation: the last run FAILED. " + " | ".join(compiled["errors"]))
+        if compiled is not None and latest is not compiled:
+            lines.append(f"- (After that the agent compiled {latest['file']}, which is not the paper; that run "
+                         "says nothing about the paper.)")
+        if restored:
+            lines.append(
+                "- Restored by code: no PDF was left after the last edits, so the last version that compiled was "
+                "put back (sources and PDF). The paper below is that version."
+            )
         lines.append(f"- PDF: {paper.get('pdf', 'final_paper.pdf does not exist')}")
-        ready = "pdf" in paper and "tex" in paper and (compiled is None or compiled["success"])
+        ready = "pdf" in paper and "tex" in paper and (compiled is None or compiled["success"] or bool(restored))
+        defects = False
         if self._last_refusal:
             reason = " ".join(self._last_refusal.split())[:400]
             lines.append(f"- Quality checks: NOT passed after {self._answer_refusals} attempts. Last reason: {reason}")
+            defects = True
         else:
             lines.append("- Quality checks: passed")
-        from ..paper_workspace import paper_number_check
+
+        # What LaTeX prints for a reference or citation without a target. Read from the PDF's text and from
+        # pdflatex's own log, so that the mark is reported with its page, its surroundings and its name.
+        marks = pdf_question_marks(os.path.join(self.workspace_dir, paper["pdf"])) if "pdf" in paper else None
+        if marks:
+            shown = "; ".join(f"{m['mark']} on page {m['page']} in \"...{m['context']}...\"" for m in marks[:4])
+            lines.append(f"- References and citations: {len(marks)} printed without a target in the PDF: {shown}"[:900])
+            defects = True
+        elif marks is not None:
+            lines.append("- References and citations: none is printed as '??' or '[?]' in the PDF")
+        if "tex" in paper and ready:
+            log = os.path.splitext(os.path.join(self.workspace_dir, paper["tex"]))[0] + ".log"
+            undefined = undefined_in_latex_log(_read(log, 2_000_000))
+            names = [f"\\ref{{{name}}}" for name in undefined["references"]] + \
+                    [f"\\cite{{{name}}}" for name in undefined["citations"]]
+            if names and marks and not restored:
+                lines.append("- Named as undefined by pdflatex: " + ", ".join(names[:10]))
+
         try:
             unchecked = paper_number_check(self.workspace_dir)
         except Exception:
@@ -250,15 +291,28 @@ class WriteupAgent(BaseResearchAgent):
             lines.append("- Numbers in the paper that are NOT in the experiment's output: " + listed[:600])
         elif unchecked is not None and "tex" in paper:
             lines.append("- Numbers: every decimal number and percentage in the sections is in the experiment's output")
-        if ready and not self._last_refusal and unchecked:
+        try:
+            contradicted = paper_direction_check(self.workspace_dir)
+        except Exception:
+            contradicted = {}
+        if contradicted:
+            listed = "; ".join(f"{name}: {claim}" for name, claims in contradicted.items() for claim in claims[:2])
+            lines.append("- Claims that their own numbers contradict: " + listed[:700])
+            defects = True
+
+        if ready and not defects and unchecked:
             lines.append(
                 "- Verdict: PAPER READY, EXCEPT FOR THE NUMBERS LISTED ABOVE. They may be invented. Name them in "
                 "the task you give reviewer_agent, and in your final answer."
             )
-        elif ready and not self._last_refusal:
+        elif ready and not defects:
             lines.append("- Verdict: PAPER READY")
         elif ready:
-            lines.append("- Verdict: A PDF EXISTS BUT DID NOT PASS THE QUALITY CHECKS; say so in your final answer.")
+            lines.append(
+                "- Verdict: PAPER COMPILED, WITH THE DEFECTS LISTED ABOVE. It is a paper and it can be reviewed: "
+                "call reviewer_agent next and name these defects in its task. Do not call writeup_agent again "
+                "for them. Name them in your final answer."
+            )
         else:
             lines.append(
                 "- Verdict: NO COMPILED PAPER. Do not call reviewer_agent or proofreading_agent. Call "
@@ -270,6 +324,11 @@ class WriteupAgent(BaseResearchAgent):
     def after_delegation(self, report: str) -> str:
         if not self.workspace_dir:
             return report
+        # A paper that compiled once is not lost to a later edit that broke it.
+        from ..paper_workspace import find_paper, restore_compiled_version
+        self._restored_files = None
+        if "pdf" not in find_paper(self.workspace_dir):
+            self._restored_files = restore_compiled_version(self.workspace_dir) or None
         return f"{report}\n\n{self.paper_status()}"
 
     def _validate_writeup_success_criteria(self, final_answer, memory):
@@ -319,18 +378,29 @@ class WriteupAgent(BaseResearchAgent):
             print("3. If compilation times out, check for infinite loops or simplify the document")
             print("4. NEVER declare task complete without a valid final_paper.pdf")
             print("\n⚠️  Task Status: FAILED - No PDF produced")
-            raise ValueError("TERMINATION_BLOCKED: Missing final_paper.pdf. LaTeX compilation failed. The task cannot be completed without a valid PDF.")
+            from ..paper_workspace import LAST_COMPILED_DIR
+            kept = os.path.isfile(os.path.join(os.path.dirname(tex_path), LAST_COMPILED_DIR, os.path.basename(pdf_path)))
+            raise ValueError(
+                "TERMINATION_BLOCKED: Missing final_paper.pdf. LaTeX compilation failed. The task cannot be "
+                "completed without a valid PDF." + (
+                    " An earlier version of this paper did compile and is kept: if you cannot repair the error "
+                    "with one small edit, call final_answer and say which edit broke the compilation; the "
+                    "version that compiled is then put back automatically." if kept else ""))
         
-        # Look at the compiled PDF: can it be opened, is an image missing, is a citation printed as "?".
+        # Can the PDF be opened. Whether a reference or citation is printed as "?" is read from the PDF's text
+        # and reported in the PAPER STATUS block; it is not a reason to refuse the paper. Sixteenth run: one
+        # such mark, and the paper was refused twice with "Missing citation references detected", which named
+        # neither the mark nor its page. Each check asked a vision model about every figure first and took
+        # eight to nine minutes. The compiler tool now repairs such references itself, with their names.
         print("🔍 Validating PDF integrity...")
-        from ..toolkits.writeup.vlm_document_analysis_tool import VLMDocumentAnalysisTool
-        import json
-
         try:
-            import fitz  # PyMuPDF
+            import pymupdf as fitz  # PyMuPDF under its current name
         except ImportError:
-            fitz = None
-            print("⚠️  PyMuPDF is not installed: the PDF is not opened for checking")
+            try:
+                import fitz  # PyMuPDF before 1.24
+            except ImportError:
+                fitz = None
+                print("⚠️  PyMuPDF is not installed: the PDF is not opened for checking")
         if fitz is not None:
             try:
                 with fitz.open(pdf_path) as document:
@@ -343,32 +413,11 @@ class WriteupAgent(BaseResearchAgent):
                 raise ValueError("TERMINATION_BLOCKED: final_paper.pdf could not be opened "
                                  f"({unreadable or 'it has no pages'}). Compile final_paper.tex again and read the "
                                  "compiler's first error.")
-
-        # The checker failing (no VLM, an error inside it) says nothing about the paper: the paper is refused only
-        # for what the checker found in it.
-        try:
-            vlm_tool = VLMDocumentAnalysisTool(model=self.model, working_dir=self.workspace_dir)
-            validation_result = json.loads(vlm_tool.forward(file_paths=pdf_relative, analysis_focus="pdf_validation"))
-        except Exception as e:  # noqa: BLE001
-            validation_result = {"error": str(e)}
-        if validation_result.get("error"):
-            print(f"⚠️  PDF check could not run ({validation_result['error']}); continuing with the content check")
-            validation_result = {}
-
-        blocking = [str(i) for i in validation_result.get("blocking_issues") or []]
-        notes = [str(i) for i in validation_result.get("publication_issues") or [] if str(i) not in blocking]
-        for note in notes:
-            print(f"ℹ️  PDF note (not a reason to refuse the paper): {note}")
-        if blocking:
-            print("❌ TERMINATION BLOCKED: problems visible in the PDF")
-            for issue in blocking:
-                print(f"  • {issue}")
-            print("\n⚠️  Task Status: FAILED - PDF has visible problems")
-            raise ValueError("TERMINATION_BLOCKED: problems visible in final_paper.pdf: " + "; ".join(blocking[:3]) +
-                             ". A citation printed as '?' means its key is not in references.bib or the paper was "
-                             "not compiled again after the change; a missing image means the file named in "
-                             "\\includegraphics does not exist. Fix that and compile again.")
-        print("✅ PDF opens and shows no missing image or undefined citation")
+            print(f"✅ PDF opens ({pages} pages)")
+        from ..paper_workspace import pdf_question_marks
+        for mark in (pdf_question_marks(pdf_path) or [])[:5]:
+            print(f"ℹ️  PDF note (not a reason to refuse the paper): {mark['mark']} on page {mark['page']}: "
+                  f"...{mark['context']}...")
 
         # Run mandatory verification
         print("🔧 Running LaTeXContentVerificationTool...")

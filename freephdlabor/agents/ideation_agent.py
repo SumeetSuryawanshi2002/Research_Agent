@@ -70,8 +70,8 @@ class IdeationAgent(BaseResearchAgent):
             # CheckIdeaNoveltyTool(model=raw_model),  # Pass raw model for efficiency
             OpenDeepSearchTool(model_name=model.model_id),
             FetchArxivPapersTool(working_dir=workspace_dir),  # Pass workspace_dir for proper file organization
-            GenerateIdeaTool(model=raw_model),  # Tools use raw model for efficiency
-            RefineIdeaTool(model=raw_model),  # Tools use raw model for efficiency
+            GenerateIdeaTool(model=raw_model, working_dir=workspace_dir),  # reads the user's request itself
+            RefineIdeaTool(model=raw_model, working_dir=workspace_dir),
             VLMDocumentAnalysisTool(model=raw_model, working_dir=workspace_dir),  # Superior PDF analysis with visual understanding
         ]
         

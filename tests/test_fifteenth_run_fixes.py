@@ -68,7 +68,8 @@ def test_a_compiled_paper_passes_the_closing_check(tmp_path, monkeypatch, capsys
     agent, asked = _writeup_agent(tmp_path, monkeypatch)
     assert agent._validate_writeup_success_criteria("done", None) is True
     out = capsys.readouterr().out
-    assert len(asked) == 1 and "PDF opens and shows no missing image or undefined citation" in out
+    # since the sixteenth run the PDF is read by code: no vision-model call in the closing check
+    assert asked == [] and "PDF opens (1 pages)" in out
     assert "SUCCESS CRITERIA VERIFIED" in out and "TERMINATION BLOCKED" not in out
 
 
@@ -85,27 +86,33 @@ def test_pdf_checker_says_whether_the_paper_is_ready(tmp_path, monkeypatch):
     assert len(bad["blocking_issues"]) == 1 and "printed as '?'" in bad["blocking_issues"][0]
 
 
-def test_an_undefined_citation_in_the_pdf_is_refused_with_the_reason(tmp_path, monkeypatch):
+def test_an_undefined_citation_in_the_pdf_is_reported_with_its_place(tmp_path, monkeypatch, capsys):
+    """Fifteenth run: refused. Sixteenth run: that refusal, given twice without naming the mark, ended the
+    project. The mark is now reported with its page and surroundings, and the paper goes on to review."""
     _paper(tmp_path, "Accuracy was 0.6841.")
     _pdf(tmp_path / "paper_workspace" / "final_paper.pdf", "Label smoothing helps [?].")
-    agent, _ = _writeup_agent(tmp_path, monkeypatch)
-    with pytest.raises(ValueError) as refused:
-        agent._validate_writeup_success_criteria("done", None)
-    message = str(refused.value)
-    assert message.startswith("TERMINATION_BLOCKED: problems visible in final_paper.pdf")
-    assert "references.bib" in message and message.count("TERMINATION_BLOCKED") == 1
+    agent, asked = _writeup_agent(tmp_path, monkeypatch)
+    assert agent._validate_writeup_success_criteria("done", None) is True
+    assert "PDF note (not a reason to refuse the paper): [?] on page 1" in capsys.readouterr().out
+    status = agent.paper_status()
+    assert "References and citations: 1 printed without a target in the PDF: [?] on page 1" in status
+    assert "Label smoothing helps [?]." in status
+    assert "Verdict: PAPER COMPILED, WITH THE DEFECTS LISTED ABOVE" in status and "call reviewer_agent next" in status
+    assert asked == []
 
 
-@pytest.mark.parametrize("text, vlm_answer", [
-    ("Does smoothing help? Is it stable? Why? When? Not always.", "A clear plot."),       # question marks in the text
-    ("Results are in Table 1.", "Nothing is missing or unclear; no axis is blank."),      # words in the VLM's answer
+@pytest.mark.parametrize("text", [
+    "Does smoothing help? Is it stable? Why? When? Not always.",       # question marks in the text
+    "Is accuracy higher (see Table 1)? Results are in Table 1.",
 ])
-def test_guesses_about_the_pdf_are_notes_not_refusals(tmp_path, monkeypatch, capsys, text, vlm_answer):
+def test_ordinary_question_marks_are_not_marks(tmp_path, monkeypatch, capsys, text):
     _paper(tmp_path, "Accuracy was 0.6841.")
     _pdf(tmp_path / "paper_workspace" / "final_paper.pdf", text)
-    agent, _ = _writeup_agent(tmp_path, monkeypatch, vlm_answer)
+    agent, _ = _writeup_agent(tmp_path, monkeypatch)
     assert agent._validate_writeup_success_criteria("done", None) is True
-    assert "PDF note (not a reason to refuse the paper)" in capsys.readouterr().out
+    assert "PDF note" not in capsys.readouterr().out
+    assert pw.pdf_question_marks(str(tmp_path / "paper_workspace" / "final_paper.pdf")) == []
+    assert "none is printed as '??' or '[?]' in the PDF" in agent.paper_status()
 
 
 def test_a_pdf_that_cannot_be_opened_is_refused(tmp_path, monkeypatch):
@@ -118,19 +125,20 @@ def test_a_pdf_that_cannot_be_opened_is_refused(tmp_path, monkeypatch):
         agent._validate_writeup_success_criteria("done", None)
 
 
-def test_a_checker_that_cannot_run_does_not_fail_the_paper(tmp_path, monkeypatch, capsys):
+def test_the_closing_check_does_not_depend_on_the_vision_model(tmp_path, monkeypatch, capsys):
     from freephdlabor.toolkits.writeup.vlm_document_analysis_tool import VLMDocumentAnalysisTool
     _paper(tmp_path, "Accuracy was 0.6841.")
     _pdf(tmp_path / "paper_workspace" / "final_paper.pdf", "Results are in Table 1.")
     agent, _ = _writeup_agent(tmp_path, monkeypatch)
 
-    def broken(self, pdf_path):
+    def broken(self, *args, **kwargs):
         raise RuntimeError("VLM down")
 
     monkeypatch.setattr(VLMDocumentAnalysisTool, "_analyze_pdf_comprehensively", broken)
+    monkeypatch.setattr(VLMDocumentAnalysisTool, "forward", broken)
     assert agent._validate_writeup_success_criteria("done", None) is True
-    out = capsys.readouterr().out
-    assert "PDF check could not run (VLM document analysis failed: VLM down)" in out and "TERMINATION BLOCKED" not in out
+    assert "TERMINATION BLOCKED" not in capsys.readouterr().out
+    assert "vlm_document_analysis_tool" not in agent.tools      # and the agent cannot call it on the PDF either
 
 
 # ---- 2. the length and section check -------------------------------------------------------------------------------

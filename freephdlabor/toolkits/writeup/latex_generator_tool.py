@@ -25,10 +25,10 @@ import re
 from typing import Dict, Any, List, Optional
 from smolagents import Tool
 
-from ...paper_workspace import (clean_citations, drop_repeated_sentences, facts_text, figure_block, number_sources, paper_facts,
+from ...paper_workspace import (clean_citations, direction_contradictions, drop_repeated_sentences, facts_text,
+                                figure_block, number_sources, paper_facts, paper_figures, strip_figures,
                                 unsupported_numbers)
 
-MAX_FIGURES = 4  # figures that code adds to the results section when the model included none
 SECTION_ALIASES = {
     "methodology": "methods", "method": "methods", "approach": "methods", "experimental_setup": "methods",
     "experiments": "results", "experimental_results": "results", "conclusions": "conclusion",
@@ -286,19 +286,30 @@ class LaTeXGeneratorTool(Tool):
 
         text = write()
         unsupported = unsupported_numbers(text, sources) if facts else []
-        if unsupported:
-            # One more attempt, with the numbers named. A second failure is reported, not hidden.
-            text = write(
-                "\n\nYOUR PREVIOUS VERSION WAS REJECTED. It contained numbers that are not in the material above: "
-                + ", ".join(unsupported[:20])
-                + ". Write the section again. Copy every number from the material; do not compute, round "
-                "differently, estimate or remember numbers. A sentence without a number is better than a number "
-                "that the experiment did not produce."
-            )
-            unsupported = unsupported_numbers(text, sources)
-        return self._finish_section(section_type, text, facts, unsupported)
+        contradicted = direction_contradictions(text)
+        if unsupported or contradicted:
+            # One more attempt, with the problems named. A second failure is reported, not hidden.
+            reasons = ""
+            if unsupported:
+                reasons += (
+                    " It contained numbers that are not in the material above: " + ", ".join(unsupported[:20])
+                    + ". Copy every number from the material; do not compute, round differently, estimate or "
+                    "remember numbers. A sentence without a number is better than a number that the experiment "
+                    "did not produce."
+                )
+            if contradicted:
+                reasons += (
+                    " It stated a direction that its own numbers contradict: " + "; ".join(contradicted[:5])
+                    + ". Compare the two numbers before you write 'decreases' or 'increases'. If the runs do not "
+                    "all move the same way, say that the result is mixed."
+                )
+            text = write("\n\nYOUR PREVIOUS VERSION WAS REJECTED." + reasons + " Write the section again.")
+            unsupported = unsupported_numbers(text, sources) if facts else []
+            contradicted = direction_contradictions(text)
+        return self._finish_section(section_type, text, facts, unsupported, contradicted)
 
-    def _finish_section(self, section_type: str, text: str, facts: Optional[dict], unsupported: list) -> tuple:
+    def _finish_section(self, section_type: str, text: str, facts: Optional[dict], unsupported: list,
+                        contradicted: Optional[list] = None) -> tuple:
         """What code guarantees about a section, whatever the model wrote."""
         checks = {}
         # a section is a fragment of final_paper.tex, not a document
@@ -322,32 +333,30 @@ class LaTeXGeneratorTool(Tool):
         text = re.sub(r"[ ~]*\[(?:CITE|cite)\s*:[^\]]*\]", "", text)
         if removed:
             checks["citation_keys_removed_not_in_references_bib"] = sorted(set(removed))
-        # figures: only files that exist; in the results section every figure of the experiment appears once
+        # figures: placed by code, in the results section, each once and with a label known beforehand. A figure
+        # the model wrote has its own label and caption and may show a file that does not exist; it is removed.
         if facts is not None:
-            existing = {f["path"]: f for f in facts.get("figures") or []}
-            by_name = {f["name"]: f for f in existing.values()}
-
-            def fix_graphic(match):
-                target = by_name.get(os.path.basename(match.group(2)))
-                return f"\\includegraphics{match.group(1) or ''}{{{target['path']}}}" if target else "\x00"
-
-            text = re.sub(r"\\includegraphics(\[[^\]]*\])?\{([^}]*)\}", fix_graphic, text)
-            # a figure environment whose image does not exist is dropped whole
-            text = re.sub(r"\\begin\{figure\*?\}(?:(?!\\end\{figure).)*?\x00.*?\\end\{figure\*?\}\s*", "", text, flags=re.S)
-            text = text.replace("\x00", "")
+            text, written_by_model = strip_figures(text)
+            if written_by_model:
+                checks["figures_written_by_the_model_removed"] = written_by_model
             if section_type == "results":
-                missing = [f for f in existing.values() if f["path"] not in text][:MAX_FIGURES]
-                if missing:
-                    text = text.rstrip() + "\n\n" + "\n\n".join(figure_block(f) for f in missing) + "\n"
-                    checks["figures_added_by_code"] = [f["path"] for f in missing]
-            included = [path for path in existing if path in text]
-            if included:
-                checks["figures_included"] = included
+                figures = paper_figures(facts)
+                if figures:
+                    text = text.rstrip() + "\n\n" + "\n\n".join(figure_block(f) for f in figures) + "\n"
+                    checks["figures_added_by_code"] = [f["path"] for f in figures]
+                    checks["figures_included"] = [f["path"] for f in figures]
+                    checks["figure_labels"] = [f["label"] for f in figures]
+        if contradicted:
+            checks["direction_claims_contradicted_by_their_own_numbers"] = contradicted
+            checks["action_required_for_directions"] = (
+                "These sentences say 'decreases' or 'increases' and give numbers that go the other way. Open the "
+                "file and correct the wording with replace_text; if the runs disagree, say the result is mixed."
+            )
         if unsupported:
             checks["numbers_not_in_experiment_output"] = unsupported
             checks["action_required"] = (
                 "These numbers are in the text and not in the experiment's output. Open the file, compare with "
-                "paper_workspace/structure_analysis.txt and correct or remove them with modify_file."
+                "paper_workspace/structure_analysis.txt and correct or remove them with replace_text."
             )
         return text, checks
 
@@ -409,8 +418,8 @@ class LaTeXGeneratorTool(Tool):
         "methods": "\\section{Methods}: dataset, model, training settings, conditions compared, seeds and metrics, "
                    "taken from the script. State only what the script does.",
         "results": "\\section{Results}: one table (booktabs: \\toprule, \\midrule, \\bottomrule) with every run "
-                   "that the script output lists and the means it prints, then what the numbers show. Refer to "
-                   "the figures with \\ref{fig:...}; the figures themselves are inserted for you.",
+                   "that the script output lists and the means it prints, then what the numbers show. The "
+                   "figures are inserted for you; refer to them with the labels listed in the material.",
         "discussion": "\\section{Discussion}: what the results mean, whether both seeds agree, the limits of the "
                       "experiment (how many seeds, epochs, how much data). No claim of statistical significance "
                       "that the experiment does not support.",
@@ -444,14 +453,21 @@ RULES
    You know only the TITLES of these papers. Cite a paper for the topic its title names ("label smoothing
    \\cite{{key}}"); never state what a cited paper found, showed or concluded, and never say your results agree
    or disagree with it. Do not write a bibliography and do not use [?] or [CITE: ...] placeholders.
-4. FIGURES. Do not invent figures. In the results section you may refer to the figures listed in the
-   material as Figure~\\ref{{fig:<file name without extension, lower case, _ for other characters>}}.
-5. REFERENCES TO SECTIONS. The only section labels are sec:introduction, sec:methods, sec:results,
-   sec:discussion and sec:conclusion.
+4. FIGURES. Do not write \\begin{{figure}} or \\includegraphics: the figures listed in the material are put
+   into the results section by a program, and anything you write is removed. Refer to a figure only as
+   Figure~\\ref{{label}} with a label copied from that list. No other figure labels exist.
+5. OTHER REFERENCES. The section labels are sec:introduction, sec:methods, sec:results, sec:discussion and
+   sec:conclusion. A table has a label only if you write \\label{{tab:...}} inside it, after its caption. A
+   \\ref to a label that does not exist is replaced by words by a program.
 6. LENGTH. {self.SECTION_WORDS.get(section_type, "150 to 350 words")}. Say each thing once. When the section is
    complete, stop; do not repeat or vary sentences to fill space.
 7. LATEX. Output the section only: no \\documentclass, no \\begin{{document}}, no preamble, no markdown fences,
    no comments about what you did. Escape %, &, _ and # in text. Close every environment you open.
+8. DIRECTION. "Rises", "falls", "reduces", "improves" are claims about two numbers: compare them before you
+   write the word. "Decreases from A to B" needs B smaller than A. For an error such as ECE, lower is better.
+   If runs with different seeds move in opposite directions, the result is mixed: say so and do not write
+   "consistently". A line of the script output that states a conclusion (for example "ECE decrease? True") is
+   not a measurement: check it against the numbers before you repeat it.
 """
 
     def _build_section_prompt(self, section_type: str, content_description: str, facts: Optional[dict] = None) -> str:

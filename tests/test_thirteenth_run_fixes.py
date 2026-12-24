@@ -214,7 +214,11 @@ def test_a_pdf_that_fails_the_quality_checks_is_reported_as_such(tmp_path, monke
 
     monkeypatch.setattr(agent, "_validate_writeup_success_criteria", check)
     report = agent("Write the paper.")
-    assert "Verdict: A PDF EXISTS BUT DID NOT PASS THE QUALITY CHECKS" in report and "PAPER READY" not in report
+    # Until the sixteenth run: "A PDF EXISTS BUT DID NOT PASS THE QUALITY CHECKS", which the manager read as the
+    # end of the project. A compiled paper with a known defect is still a paper, and it is reviewed.
+    assert "Quality checks: NOT passed after 3 attempts. Last reason: TERMINATION_BLOCKED: PDF has critical issues" in report
+    assert "Verdict: PAPER COMPILED, WITH THE DEFECTS LISTED ABOVE" in report and "PAPER READY" not in report
+    assert "call reviewer_agent next" in report
 
 
 @pytest.mark.parametrize("module, cls", [("reviewer_agent", "ReviewerAgent"), ("proofreading_agent", "ProofreadingAgent")])

@@ -10,7 +10,7 @@ import ast
 import os
 import json
 from smolagents import CodeAgent
-from smolagents.agents import PlanningPromptTemplate
+from smolagents.agents import PlanningPromptTemplate, RunResult
 from ..interpreters import WorkspacePythonExecutor
 from ..logging.llm_logger import create_agent_logging_model
 from ..prompts.research_planning_templates import get_research_planning_templates
@@ -112,6 +112,24 @@ class BaseResearchAgent(CodeAgent):
     
     # Agents that design or run the experiment set this: they then get the user's original request with every task.
     receives_user_task = False
+    # How often the manager called this agent in this program run (calls refused by code included).
+    delegations = 0
+    # How many of those calls started the agent. A call that code refused before the first step ("NOT STARTED":
+    # the stage's input did not exist yet) is a delegation and not a run. The manager's closing check counts
+    # runs: a stage that never ran is a stage that was skipped, however often it was called too early.
+    runs = 0
+    # How many of those calls ended with an error instead of an answer (a model call that timed out, a server
+    # that did not respond), and the text of the latest such error.
+    failures = 0
+    last_error = None
+    # Whether that error was a model call that failed (a timeout, a server that did not answer): such an error
+    # often does not repeat, an error in the program does.
+    last_error_was_a_model_call = False
+    # The final answer of the latest run, as the agent gave it (the manager gets it wrapped in a sentence).
+    last_answer = None
+    # A call that ended with an error is not the stage's chance: the stage may be called this often in one
+    # program run before it counts as tried (see `had_its_chance`).
+    MAX_CALLS_AFTER_AN_ERROR = 2
 
     def __init__(self, model, agent_name, workspace_dir=None, planning_interval=None, **kwargs):
         """
@@ -240,15 +258,128 @@ class BaseResearchAgent(CodeAgent):
         name = getattr(self, "name", None) or self.agent_name
         return f"Here is the final answer from your managed agent '{name}':\n{text}"
 
-    def __call__(self, task: str, **kwargs):
+    @property
+    def had_its_chance(self) -> bool:
+        """True when this agent ran and gave an answer in this program run, or ran MAX_CALLS_AFTER_AN_ERROR
+        times. The manager's closing check asks for a stage until this is true. A call that code refused before
+        the agent started is not a chance: the stage is asked for again once its input exists."""
+        return self.runs - self.failures > 0 or self.runs >= self.MAX_CALLS_AFTER_AN_ERROR
+
+    def run(self, task, *args, **kwargs):
+        result = super().run(task, *args, **kwargs)
+        if not (kwargs.get("stream") or (args and args[0])):
+            self.last_answer = getattr(result, "output", result) if isinstance(result, RunResult) else result
+        return result
+
+    # run() takes these as well; they are the program's to set, not the manager's
+    _RUN_CONTROLS = ("stream", "reset", "images", "max_steps", "return_full_result")
+
+    def _as_the_agent_takes_it(self, task, positional: tuple, kwargs: dict):
+        """(task, kwargs) in the one form a managed agent runs with: a text, and at most a dict `additional_args`.
+
+        The manager writes the call as code, and not always as the signature has it: a keyword the agent does
+        not take (`experiment_dir="..."`), an `additional_args` that is a path instead of a dict, a second
+        positional argument. Each of these raised an error before the agent's first step. Counted as a failed
+        run of the stage, two such calls closed the stage although its model had never been called. Nothing
+        the manager passed is lost: it reaches the agent as an additional argument.
+        """
+        passed = kwargs.get("additional_args", positional[0] if positional else None)
+        notes = []
+        if isinstance(passed, dict):
+            extra = {str(key): value for key, value in passed.items()}
+        elif passed is None or (isinstance(passed, str) and not passed.strip()):
+            extra = {}
+        else:
+            extra = {"additional_args": passed}
+            notes.append("additional_args was not a dict and was passed on as one value")
+        if len(positional) > (0 if "additional_args" in kwargs else 1):
+            notes.append("positional arguments after the task were left out")
+        for name, value in kwargs.items():
+            if name == "additional_args":
+                continue
+            if name in self._RUN_CONTROLS:
+                notes.append(f"{name} is not the manager's to set and was left out")
+            else:
+                extra.setdefault(str(name), value)
+                notes.append(f"{name} was passed on as an additional argument")
+        if notes:
+            print(f"ℹ️  {self.agent_name}: the call was put into the form the agent takes ({'; '.join(notes)})")
+        return (task if isinstance(task, str) else str(task)), ({"additional_args": extra} if extra else {})
+
+    def __call__(self, task: str = "", *positional, **kwargs):
         """Called when the manager delegates. The manager's wording may drop settings, so add the user's own text."""
+        self.delegations += 1
+        self.last_answer = None
+        self.last_error = None
+        task, kwargs = self._as_the_agent_takes_it(task, positional, kwargs)
         if self.receives_user_task:
             task = attach_user_task(task, self.workspace_dir)
-        task, refusal = self.before_delegation(task, kwargs)
+        # The hooks are code that reads files written by models. If one of them fails, the stage still runs and
+        # its report still reaches the manager: a status block that could not be written must not cost hours of work.
+        try:
+            task, refusal = self.before_delegation(task, kwargs)
+        except Exception as e:  # noqa: BLE001
+            print(f"⚠️  {self.agent_name}: the preparation by code failed ({type(e).__name__}: {e}); "
+                  "the task goes to the agent as the manager wrote it")
+            refusal = None
         if refusal:
             print(f"⏭️  {self.agent_name} not started: {refusal.splitlines()[0]}")
             return self.managed_report(refusal)
-        return self.after_delegation(super().__call__(task, **kwargs))
+        self.runs += 1
+        try:
+            report = super().__call__(task, **kwargs)
+        except Exception as e:  # noqa: BLE001
+            # The run itself ended with an error: smolagents ends a run when a model call fails (a timeout, a
+            # server that does not answer). The error used to go to the manager as a failed line of code: the
+            # code after the run (which puts a broken paper back and writes the status block) did not run, and
+            # the stage counted as done. Seen with the real model: the reviewer's second model call timed out,
+            # and the project ended without a review. The error is now a report, and the code after the run runs.
+            self.failures += 1
+            self.last_error = f"{type(e).__name__}: {' '.join(str(e).split())[:400]}"
+            kind = f"{type(e).__name__} {e}".lower()
+            self.last_error_was_a_model_call = (
+                type(e).__name__ == "AgentGenerationError" or "litellm" in kind or "timeout" in kind
+                or "timed out" in kind or "connection" in kind)
+            print(f"❌ {self.agent_name} stopped with an error: {self.last_error}")
+            report = ""
+        try:
+            report = self.after_delegation(report)
+        except Exception as e:  # noqa: BLE001
+            print(f"⚠️  {self.agent_name}: the status block could not be written ({type(e).__name__}: {e})")
+            report = (f"{report}\n\n(The status block that code adds to this report could not be written: "
+                      f"{type(e).__name__}: {e}. Check the files on disk before you rely on the sentences above.)")
+        if self.last_error:
+            status = str(report or "").strip()
+            return self.managed_report(self._stopped_text()) + (f"\n\n{status}" if status else "")
+        return report
+
+    def _stopped_text(self) -> str:
+        """What the manager is told when this agent's run ended with an error. Written after the code that
+        follows a run, so that "the output exists" is said of the files as they are now."""
+        name = self.agent_name
+        produced = False
+        try:
+            from ..run_state import run_state
+            produced = bool(self.workspace_dir) and bool(run_state(self.workspace_dir)["done"].get(name))
+        except Exception:  # noqa: BLE001
+            pass
+        head = (f"NOT FINISHED: {name} stopped with an error before it gave an answer.\n"
+                f"Error: {self.last_error}\n"
+                "It gave no final answer; what is on disk is described below, by code.\n")
+        if produced:
+            # "an output", not "the output of this call": it may be what an earlier call wrote (a second call
+            # for a new idea that stopped with an error leaves the first idea on disk)
+            return head + (f"An output of this stage is on disk (written before the error, by this call or an "
+                           f"earlier one). Go on with the next stage; do not call {name} again because of this "
+                           "error, and name the error in your final answer.")
+        if self.runs < self.MAX_CALLS_AFTER_AN_ERROR:
+            return head + (f"Call {name} ONCE more with the same task" + (
+                ": an error of this kind (a model call that failed) often does not repeat."
+                if self.last_error_was_a_model_call else
+                ". If the same error comes back, it is an error in the program and not in your call."))
+        return head + (f"{name} has now run {self.runs} times in this run, and its output does not exist. Do "
+                       "not call it again: go on with the next stage only if that stage's input exists, and name "
+                       "this error in your final answer.")
 
     def create_python_executor(self):
         """

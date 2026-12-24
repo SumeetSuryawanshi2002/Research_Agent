@@ -178,7 +178,7 @@ def test_invented_content_is_rewritten_once_then_reported(tmp_path):
     assert "\\cite{muller2019when}" in text
     # what could not be repaired is reported to the agent, with what to do
     assert out["numbers_not_in_experiment_output"] == ["0.12"]
-    assert "modify_file" in out["action_required"]
+    assert "replace_text" in out["action_required"]
     assert out["citation_keys_removed_not_in_references_bib"] == ["he2016deep"]
 
 

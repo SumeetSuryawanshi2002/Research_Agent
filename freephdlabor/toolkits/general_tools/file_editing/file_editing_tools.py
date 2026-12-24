@@ -6,6 +6,86 @@ from typing import Any
 import importlib.util
 
 
+# LaTeX commands that begin with \t or \n. In Python code that is not a raw string, "\textbf" is a tab followed
+# by "extbf" and "\noindent" a line break followed by "oindent".
+#
+# A real line break or tab stands before words too. A command is in these lists only when what is left of it
+# without its first letter is no word a line begins with: a row of a table that begins with "mid" is not
+# "\nmid", and a line that begins with "able to" is not "\table to". Both were, and the row lost its line break.
+_T_COMMANDS = frozenset((
+    "text textbf textit texttt textsc textrm textsf textsuperscript textsubscript textwidth textheight textcolor "
+    "textbackslash textasciitilde textgreater textless textemdash textendash "
+    "tableofcontents times tau theta title top toprule tiny tilde today thanks thispagestyle tfrac triangle "
+    "twocolumn tag tanh textnormal textup textsl textmd to"
+).split())
+_N_COMMANDS = frozenset((
+    "newline noindent newcommand newpage nolinebreak nopagebreak nonumber normalsize nocite newenvironment "
+    "newtheorem nabla newblock neq not notin normalfont nolimits"
+).split())
+# Short commands of formulas whose remainder can begin a line of text ("eq 3", "op-1", "o"): restored only
+# inside a formula.
+_ONLY_IN_A_FORMULA = frozenset(("neq", "not", "notin", "to", "top"))
+# Commands that always take an argument: restored only before "{".
+_ONLY_BEFORE_A_BRACE = frozenset(("text", "tag"))
+# And not when what follows reads as text all the same: "eq. (3)", "o'clock".
+_NOT_AFTER_SHORT_COMMAND = {"neq": re.compile(r"\.|~|:|\s*\("), "to": re.compile(r"[A-Za-z'’-]"),
+                            "not": re.compile(r"[A-Za-z'’-]")}
+_FORMULA_SIGN = re.compile(r"(?<!\\)\$\$?")
+_DISPLAY_NAMES = r"(?:equation|align|alignat|flalign|gather|multline|eqnarray|displaymath|math)\*?"
+_DISPLAY_BEGINS = re.compile(r"\\begin\{%s\}|(?<!\\)\\\[|(?<!\\)\\\(" % _DISPLAY_NAMES)
+_DISPLAY_ENDS = re.compile(r"\\end\{%s\}|(?<!\\)\\\]|(?<!\\)\\\)" % _DISPLAY_NAMES)
+
+
+def _in_a_formula(text: str, position: int) -> bool:
+    """True when `position` in `text` is inside a formula: after an odd number of "$" in its paragraph, or
+    after the beginning of a displayed formula that has not ended."""
+    paragraph = text.rfind("\n\n", 0, position) + 1
+    if len(_FORMULA_SIGN.findall(text, paragraph, position)) % 2:
+        return True
+    begun = max((found.start() for found in _DISPLAY_BEGINS.finditer(text, 0, position)), default=-1)
+    ended = max((found.start() for found in _DISPLAY_ENDS.finditer(text, 0, position)), default=-1)
+    return begun > ended
+
+
+def _restore(letter: str, match) -> str:
+    """The text of `match` (a tab or line break and the lower-case letters after it), as a LaTeX command when
+    the letters with `letter` before them name one and the place is one where that command stands."""
+    word = letter + match.group(1)
+    commands = _T_COMMANDS if letter == "t" else _N_COMMANDS
+    refuse = _NOT_AFTER_SHORT_COMMAND.get(word)
+    if word not in commands or (refuse and refuse.match(match.string, match.end())):
+        return match.group(0)
+    if word in _ONLY_BEFORE_A_BRACE and not match.string.startswith("{", match.end()):
+        return match.group(0)
+    if word in _ONLY_IN_A_FORMULA and not _in_a_formula(match.string, match.start()):
+        return match.group(0)
+    return "\\" + word
+LATEX_SUFFIXES = (".tex", ".bib", ".sty", ".cls", ".bst")
+# Files see_file does not show as text (a PDF is shown as the text code can read from it).
+_BINARY_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".zip", ".gz", ".tar", ".npz", ".npy",
+                    ".pt", ".pth", ".ckpt", ".bin", ".pkl", ".pickle", ".safetensors", ".h5", ".parquet", ".so",
+                    ".pyc", ".docx", ".xlsx", ".pptx")
+
+
+def restore_latex_backslashes(text: str) -> str:
+    """Put back the backslashes Python took out of LaTeX commands in a string that was not a raw string.
+
+    In agent code, "see Figure~\ref{fig:x}" is a carriage return followed by "ef{fig:x}": Python reads \r, \b,
+    \f, \a, \v, \t and \n as control characters. Written to a .tex file, the command is gone and LaTeX prints
+    "ef{fig:x}" without an error. A control character directly before a letter does not occur in LaTeX source,
+    so it is turned back into the backslash and the letter. A tab or a line break does occur before a letter:
+    it is turned back only when the word it would form is a LaTeX command that cannot be the text of a line
+    ("\textbf", "\noindent"), and a short command of formulas ("\neq", "\to") only inside a formula.
+    """
+    if not text:
+        return text
+    for character, letter in (("\r", "r"), ("\x08", "b"), ("\x0c", "f"), ("\x07", "a"), ("\x0b", "v")):
+        text = re.sub(re.escape(character) + r"(?=[A-Za-z])", lambda _m, letter=letter: "\\" + letter, text)
+    text = re.sub(r"\t([a-z]+)", lambda m: _restore("t", m), text)
+    text = re.sub(r"\n([a-z]+)", lambda m: _restore("n", m), text)
+    return text
+
+
 class ListDir(Tool):
     name = "list_dir"
     description = (
@@ -29,7 +109,9 @@ class ListDir(Tool):
             return str(e)
         if not os.path.exists(chosen_dir):
             return f"The directory {directory} does not exist. Please start checking from the root directory."
-        files = os.listdir(chosen_dir)
+        # Hidden entries are not shown: they are copies kept by code (paper_workspace/.last_compiled holds the
+        # last version of the paper that compiled). An agent that sees them searches and edits the copy.
+        files = [name for name in os.listdir(chosen_dir) if not name.startswith(".")]
         if files == []:
             return f"The directory {directory} is empty."
         else:
@@ -84,7 +166,8 @@ class SeeFile(Tool):
     description = (
         "Read workspace files quickly. Use for code files, configs, logs, and simple text files in your workspace. "
         "Returns clean file content without line numbers. "
-        "For PDFs or complex documents, use inspect_file_as_text instead."
+        "For a PDF it returns the text that can be read from its pages (no figures). "
+        "Images and other binary files cannot be shown."
     )
     inputs = {"filename": {"type": "string", "description": "Name of the file to check."}}
     output_type = "string"
@@ -103,9 +186,31 @@ class SeeFile(Tool):
             return str(e)
         if not os.path.exists(filepath):
             return f"The file {filename} does not exist."
-        with open(filepath, "r") as file:
-            content = file.read()
-        return content
+        if os.path.isdir(filepath):
+            return f"{filename} is a directory, not a file. Use list_dir to see what is in it."
+        # A file that is not text used to end the step with a UnicodeDecodeError (seen with the real model: the
+        # reviewer opened final_paper.pdf). A PDF is shown as the text of its pages; other binary files are named.
+        lower = filename.lower()
+        size = os.path.getsize(filepath)
+        if lower.endswith(".pdf"):
+            try:
+                from ....paper_workspace import pdf_text
+                text = pdf_text(filepath, 40_000)
+            except Exception:  # noqa: BLE001
+                text = ""
+            if text.strip():
+                return (f"[{filename} is a PDF. This is the text code can read from its pages; figures are not "
+                        f"shown.]\n\n{text}")
+            return (f"{filename} is a PDF ({size:,} bytes) and its text could not be read. If it is the paper, read "
+                    "the LaTeX sources (.tex files) next to it instead.")
+        if lower.endswith(_BINARY_SUFFIXES):
+            return (f"{filename} is not a text file ({size:,} bytes): see_file shows text files and the text of "
+                    "PDFs. An image cannot be read with this tool.")
+        with open(filepath, "rb") as file:
+            raw = file.read()
+        if b"\x00" in raw[:8192]:
+            return f"{filename} is not a text file ({size:,} bytes): see_file shows text files and the text of PDFs."
+        return raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
 
     def _safe_path(self, path: str) -> str:
         """Convert path to absolute workspace path with clear error messages for agents."""
@@ -140,6 +245,90 @@ class SeeFile(Tool):
             # Return path (existence checks handled by individual tools as needed)
             return abs_path
 
+
+class ReplaceText(Tool):
+    name = "replace_text"
+    description = (
+        "Replace one piece of text in a plain text file and leave the rest of the file as it is. `old_text` is "
+        "copied from the file as see_file shows it (a few words or one line are enough) and must occur exactly "
+        "once; if it is not found or occurs several times, nothing is changed and the reason is returned. "
+        "Write LaTeX in raw strings, r\"...\", so that backslashes stay."
+    )
+    inputs = {
+        "filename": {"type": "string", "description": "Name of the file to change."},
+        "old_text": {"type": "string", "description": "The text to replace, exactly as it is in the file."},
+        "new_text": {"type": "string", "description": "The text that takes its place."},
+    }
+    output_type = "string"
+
+    def __init__(self, working_dir):
+        super().__init__()
+        self.working_dir = os.path.abspath(working_dir)
+
+    def forward(self, filename: str, old_text: str, new_text: str) -> str:
+        try:
+            filepath = SeeFile._safe_path(self, filename)
+        except PermissionError as e:
+            return str(e)
+        if not os.path.isfile(filepath):
+            return f"The file {filename} does not exist."
+        if os.path.basename(os.path.dirname(filepath)).startswith("."):
+            return f"{filename} is a copy kept by code and is not edited. Edit the file in the folder above it."
+        try:
+            with open(filepath, "r", encoding="utf-8", newline="") as file:
+                content = file.read()
+        except UnicodeDecodeError:
+            return f"{filename} is not a text file; nothing was changed."
+        if not (old_text or "").strip():
+            return "Error: old_text is empty. Nothing was changed."
+        new_text = new_text or ""
+        crlf = "\r\n" in content
+        text = content.replace("\r\n", "\n")
+        old_text, new_text = old_text.replace("\r\n", "\n"), new_text.replace("\r\n", "\n")
+        latex = filename.lower().endswith(LATEX_SUFFIXES)
+        if latex:
+            new_text = restore_latex_backslashes(new_text)
+        candidates = [old_text]
+        if latex and restore_latex_backslashes(old_text) != old_text:
+            candidates.append(restore_latex_backslashes(old_text))
+        candidates += [c.strip() for c in list(candidates) if c.strip() != c]
+        span, several = None, 0
+        for candidate in candidates:
+            count = text.count(candidate)
+            if count == 1:
+                start = text.index(candidate)
+                span = (start, start + len(candidate))
+                break
+            several = max(several, count)
+        if span is None and not several:
+            # the same words with other line breaks or spacing (a line that was wrapped)
+            for candidate in candidates[:2]:
+                words = candidate.split()
+                if len(words) < 2:
+                    continue
+                found = list(re.finditer(r"\s+".join(re.escape(word) for word in words), text))
+                if len(found) == 1:
+                    span = found[0].span()
+                    break
+                several = max(several, len(found))
+        if span is None:
+            if several:
+                first = candidates[-1].split()[0]
+                lines = [str(number) for number, line in enumerate(text.split("\n"), 1) if first in line][:6]
+                return (f"Error: old_text occurs {several} times in {filename} (near lines {', '.join(lines)}). "
+                        "Nothing was changed. Add the words before or after it, so that it occurs once.")
+            return (f"Error: old_text was not found in {filename}. Nothing was changed. Copy it exactly as "
+                    "see_file shows it (a few words or one line are enough), and write LaTeX in a raw string, "
+                    "r\"...\", so that backslashes stay.")
+        line = text.count("\n", 0, span[0]) + 1
+        removed = span[1] - span[0]
+        text = text[:span[0]] + new_text + text[span[1]:]
+        with open(filepath, "w", encoding="utf-8", newline="") as file:
+            file.write(text.replace("\n", "\r\n") if crlf else text)
+        return (f"Replaced 1 occurrence in {filename} at line {line}: {removed} characters by "
+                f"{len(new_text)} characters.")
+
+
 class ModifyFile(Tool):
     name = "modify_file"
     description = (
@@ -167,6 +356,8 @@ class ModifyFile(Tool):
             return str(e)
         if not os.path.exists(filepath):
             return f"The file {filename} does not exist."
+        if filename.lower().endswith(LATEX_SUFFIXES):
+            new_content = restore_latex_backslashes(new_content)
         with open(filepath, "r+") as file:
             lines = file.readlines()
             lines[start_line - 1:end_line] = [new_content + "\n"]
@@ -244,6 +435,8 @@ class CreateFileWithContent(Tool):
         if problem:
             return problem
         content = self._unwrap_double_encoded_json(filename, content)
+        if filename.lower().endswith(LATEX_SUFFIXES):
+            content = restore_latex_backslashes(content)
         # Agents write "paper_workspace/x.md" before anything made the folder; without this every such call
         # fails with FileNotFoundError and the agent retries the same block for hours.
         os.makedirs(os.path.dirname(filepath) or ".", exist_ok=True)
@@ -362,8 +555,11 @@ class SearchKeyword(Tool):
             return self._search_in_file(target_path, keyword, context_lines, display_path=path)
         elif os.path.isdir(target_path):
             results = []
-            for root, _, files in os.walk(target_path):
+            for root, dirs, files in os.walk(target_path):
+                dirs[:] = [name for name in dirs if not name.startswith(".")]   # copies kept by code, see ListDir
                 for fname in files:
+                    if fname.startswith("."):
+                        continue
                     fpath = os.path.join(root, fname)
                     rel_path = os.path.relpath(fpath, self.working_dir)
                     try:

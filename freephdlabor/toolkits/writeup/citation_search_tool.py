@@ -464,19 +464,25 @@ class CitationSearchTool(Tool):
             else:
                 author_str = "Unknown"
             
+            # Titles and names are plain text where they come from ("Learning with 1% of the labels",
+            # "Vision & Language"). In LaTeX "%" starts a comment and "&" is an error: BibTeX copies the title
+            # into the .bbl file, and pdflatex stops there. They are escaped when the entry is written.
+            from ...paper_workspace import bib_value
+            venue = bib_value(citation.get("venue") or "")
+
             # Build BibTeX entry
             bibtex_lines = [f"@{entry_type}{{{citation_key},"]
-            bibtex_lines.append(f'  title = {{{title}}},')
-            bibtex_lines.append(f'  author = {{{author_str}}},')
+            bibtex_lines.append(f'  title = {{{bib_value(title)}}},')
+            bibtex_lines.append(f'  author = {{{bib_value(author_str)}}},')
             
             if year:
                 bibtex_lines.append(f'  year = {{{year}}},')
             
             if citation.get("venue"):
                 if entry_type == "inproceedings":
-                    bibtex_lines.append(f'  booktitle = {{{citation["venue"]}}},')
+                    bibtex_lines.append(f'  booktitle = {{{venue}}},')
                 elif entry_type == "article":
-                    bibtex_lines.append(f'  journal = {{{citation["venue"]}}},')
+                    bibtex_lines.append(f'  journal = {{{venue}}},')
             
             if note_field:
                 bibtex_lines.append(f'  note = {{{note_field}}},')

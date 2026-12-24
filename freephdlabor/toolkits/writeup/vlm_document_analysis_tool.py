@@ -25,10 +25,14 @@ from ...llm import get_response_from_vlm, create_vlm_client
 
 # Try to import PyMuPDF for PDF processing
 try:
-    import fitz  # PyMuPDF
+    import pymupdf as fitz  # PyMuPDF under its current name
     PYMUPDF_AVAILABLE = True
 except ImportError:
-    PYMUPDF_AVAILABLE = False
+    try:
+        import fitz  # PyMuPDF before 1.24
+        PYMUPDF_AVAILABLE = True
+    except ImportError:
+        PYMUPDF_AVAILABLE = False
 
 
 class VLMDocumentAnalysisTool(Tool):

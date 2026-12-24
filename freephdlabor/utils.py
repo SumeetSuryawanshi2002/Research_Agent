@@ -136,7 +136,9 @@ Its report ends with a "PAPER WORKSPACE STATUS" block read from disk. If no expe
         model=role_model("writeup"),
         workspace_dir=workspace_dir,
         name="writeup_agent",
-        description="A SPECIALIZED agent for LaTeX writing and compilation that expects pre-organized resources from ResourcePreparationAgent.",
+        description="""Writes the paper for the finished experiment and compiles it to PDF. Needs no path arguments; call it after resource_preparation_agent.
+
+Its report ends with a "PAPER STATUS" block written by code: what is on disk, the defects code found in the PDF, and a verdict line that says whether a compiled paper exists.""",
         additional_authorized_imports=essential_imports,
         step_callbacks=[interrupt_callback],
         **planning_config
@@ -147,7 +149,9 @@ Its report ends with a "PAPER WORKSPACE STATUS" block read from disk. If no expe
         model=role_model("reviewer"),
         workspace_dir=workspace_dir,
         name="reviewer_agent",
-        description="A specialist agent for peer-reviewing AI research paper.",
+        description="""Reviews the compiled paper. Needs no path arguments: the paper's text, the experiment's printed output and the defects code found are put into its task by code. Call it once, after writeup_agent.
+
+Its report is the review itself and ends with a "REVIEW STATUS" block written by code: where the review was saved, its overall score, and the next step. If no compiled paper exists, it answers "NOT STARTED" at once.""",
         additional_authorized_imports=essential_imports,
         step_callbacks=[interrupt_callback],
         **planning_config
@@ -158,7 +162,9 @@ Its report ends with a "PAPER WORKSPACE STATUS" block read from disk. If no expe
         model=role_model("proofreading"),
         workspace_dir=workspace_dir,
         name="proofreading_agent",
-        description="A specialist agent for proofreading and quality assurance of LaTeX files in academic papers.",
+        description="""Corrects slips of language and LaTeX in the compiled paper. Needs no path arguments. Call it once, after reviewer_agent.
+
+The paper is kept by code before the first edit and put back if the corrected version does not compile. Its report ends with a "PROOFREADING STATUS" block written by code. If no compiled paper exists, it answers "NOT STARTED" at once.""",
         additional_authorized_imports=essential_imports,
         step_callbacks=[interrupt_callback],
         **planning_config

@@ -21,16 +21,18 @@ class RefineIdeaTool(Tool):
     }
     output_type = "string"
     
-    def __init__(self, model=None):
+    def __init__(self, model=None, working_dir: Optional[str] = None):
         """
         Initialize the tool with access to the LLM model.
         
         Args:
             model: The LLM model to use for refining ideas
+            working_dir: The workspace; the user's recorded request is read from it and added to the prompt
         """
         super().__init__()
         from .model_utils import get_raw_model
         self.model = get_raw_model(model)
+        self.working_dir = working_dir
     
     def forward(self, idea_to_refine_json: str, reflection_prompt: str = "") -> str:
         """
@@ -46,6 +48,9 @@ class RefineIdeaTool(Tool):
         try:
             # Parse the idea to refine
             idea_to_refine = json.loads(idea_to_refine_json)
+            # A refinement must not drift away from what the user fixed (see user_task.fixed_settings_block)
+            from ..user_task import fixed_settings_block
+            reflection_prompt = (reflection_prompt or "") + fixed_settings_block(self.working_dir, reflection_prompt)
             
             # Create the reflection prompt based on ai_scientist/generate_ideas.py
             prompt = f"""In your thoughts, first carefully consider the quality, novelty, and feasibility of the idea you just created. Critically identify on the "Rationale" section of the idea json: is there any ambiguity or flaw in the logic or reasoning? Is there any unjustified claims about expected improvements? Think about how to resolve them step-by-step.

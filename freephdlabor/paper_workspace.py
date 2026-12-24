@@ -315,6 +315,103 @@ def bibliography_titles(workspace: str) -> List[tuple]:
     return re.findall(r"@\w+\s*\{\s*([^,\s]+)\s*,[^@]*?title\s*=\s*\{(.*?)\}\s*,?\s*\n", text)
 
 
+# ---- a bibliography LaTeX can print ---------------------------------------------------------------------------------
+#
+# The entries of references.bib are written by code from what arXiv and Semantic Scholar return. A title is plain
+# text there ("Learning with 1% of the labels", "Vision & Language"); in LaTeX "%" starts a comment and "&" is an
+# error. BibTeX copies the title into final_paper.bbl as it is, pdflatex stops on it in its second pass, and the
+# error names a line of a file no agent wrote. The values are escaped when an entry is written and again, for
+# entries that are already there, before every compilation of the paper.
+
+_BIB_TEXT_FIELDS = frozenset((
+    "title booktitle journal author editor publisher series note organization institution school address "
+    "edition type annote").split())
+_BIB_FIELD_LINE = re.compile(
+    r"^(?P<head>\s*(?P<name>[A-Za-z][\w-]*)\s*=\s*)(?P<open>[{\"])(?P<value>.*)(?P<close>[}\"])(?P<tail>\s*,?\s*)$")
+_BIB_ENTRY_START = re.compile(r"\s*@\w+\s*\{\s*([^,\s]+)\s*,")
+
+
+# What stays as it is. Maths: $...$, $$...$$, \(...\), and \ensuremath{...} (which code itself writes for a Greek
+# letter or a degree sign; "^" inside it is maths, and escaping it there is an error). And the argument of \url,
+# \path and \href, which LaTeX reads character by character.
+_MATH_SPAN = re.compile(
+    r"(?<!\\)\$\$.+?(?<!\\)\$\$|(?<!\\)\$[^$]+?(?<!\\)\$|\\\(.+?\\\)|\\ensuremath\{(?:[^{}]|\{[^{}]*\})*\}"
+    r"|\\(?:url|path|nolinkurl|href)\{[^{}]*\}")
+
+
+def _escape_text(text: str) -> str:
+    out, after_backslash = [], False
+    for character in text:
+        if after_backslash:                 # "\&" is escaped already, "\alpha" is a command
+            out.append(character)
+            after_backslash = False
+        elif character == "\\":
+            after_backslash = True
+            out.append(character)
+        elif character in "&%#_$":          # a "$" here has no partner: it is a price, not maths
+            out.append("\\" + character)
+        elif character == "^":
+            out.append("\\^{}")
+        else:
+            out.append(character)
+    return "".join(out)
+
+
+def _escape_for_latex(value: str) -> str:
+    """`value` with the characters LaTeX reads as commands escaped: & % # _ ^, and a "$" without a partner.
+    What already has a backslash before it, and maths, stays as it is."""
+    out, position = [], 0
+    for span in _MATH_SPAN.finditer(value):
+        out.append(_escape_text(value[position:span.start()]))
+        out.append(span.group(0))
+        position = span.end()
+    out.append(_escape_text(value[position:]))
+    return "".join(out)
+
+
+def _braces_balance(value: str) -> bool:
+    depth = 0
+    for match in re.finditer(r"(?<!\\)[{}]", value):
+        depth += 1 if match.group(0) == "{" else -1
+        if depth < 0:
+            return False
+    return depth == 0
+
+
+def bib_value(value) -> str:
+    """A title, a name or a venue as it can stand in a BibTeX field: on one line, special characters escaped,
+    and without a brace that has no partner (one such brace ends the entry early, and BibTeX then skips it
+    and what follows)."""
+    text = _escape_for_latex(" ".join(str(value or "").split()))
+    return text if _braces_balance(text) else re.sub(r"(?<!\\)[{}]", "", text)
+
+
+def sanitize_bibliography(text: str) -> tuple:
+    """Escape the special characters in the text fields of a .bib file. Returns (text, fixes).
+
+    Only a field that stands on one line is read ("title = {...},", as code writes them and as models mostly
+    do). The url, doi and eprint fields are left alone, and so is a value that is not one piece:
+    `{A} # " and " # {B}` joins strings with "#", which must stay. Nothing else in the file is touched.
+    """
+    fixes, lines, key = [], [], ""
+    for line in (text or "").split("\n"):
+        entry = _BIB_ENTRY_START.match(line)
+        if entry:
+            key = entry.group(1)
+        field = _BIB_FIELD_LINE.match(line)
+        if field and field.group("name").lower() in _BIB_TEXT_FIELDS \
+                and (field.group("open"), field.group("close")) in (("{", "}"), ('"', '"')) \
+                and _braces_balance(field.group("value")) \
+                and not (field.group("open") == '"' and '"' in field.group("value")):
+            safe = _escape_for_latex(field.group("value"))
+            if safe != field.group("value"):
+                fixes.append(f"{key or 'an entry'}: special characters in the {field.group('name').lower()} "
+                             "were escaped (&, %, #, _ are commands in LaTeX)")
+                line = field.group("head") + field.group("open") + safe + field.group("close") + field.group("tail")
+        lines.append(line)
+    return "\n".join(lines), fixes
+
+
 def prepare_paper_workspace(workspace: str, hints: Iterable[str] = ()) -> dict:
     """Link the newest finished experiment, copy the templates and write the inventory.
 
@@ -391,15 +488,28 @@ def status_block(workspace: str) -> str:
 
 
 def find_paper(workspace: str) -> dict:
-    """Where final_paper.tex / final_paper.pdf are, relative to the workspace ({} keys absent when not found)."""
+    """Where final_paper.tex / final_paper.pdf are, relative to the workspace ({} keys absent when not found).
+
+    The PDF is looked for next to the LaTeX source only. A final_paper.pdf in another folder (a copy an agent
+    made in the workspace root) is not the compiled version of that source: counted as "the paper compiled",
+    it kept a paper that no longer compiled from being put back.
+    """
     workspace = os.path.abspath(workspace)
-    found = {}
+
+    def there(folder: str, kind: str) -> Optional[str]:
+        relative = os.path.join(folder, f"final_paper.{kind}") if folder else f"final_paper.{kind}"
+        return relative.replace(os.sep, "/") if os.path.isfile(os.path.join(workspace, relative)) else None
+
     for folder in (PAPER_WORKSPACE, ""):
-        for kind in ("tex", "pdf"):
-            relative = os.path.join(folder, f"final_paper.{kind}") if folder else f"final_paper.{kind}"
-            if kind not in found and os.path.isfile(os.path.join(workspace, relative)):
-                found[kind] = relative.replace(os.sep, "/")
-    return found
+        tex = there(folder, "tex")
+        if tex:
+            pdf = there(folder, "pdf")
+            return {"tex": tex, "pdf": pdf} if pdf else {"tex": tex}
+    for folder in (PAPER_WORKSPACE, ""):      # no source anywhere: a PDF alone can still be read
+        pdf = there(folder, "pdf")
+        if pdf:
+            return {"pdf": pdf}
+    return {}
 
 
 # ---- material for the paper's text -----------------------------------------------------------------------------------
@@ -510,11 +620,17 @@ def facts_text(facts: dict, section_type: str) -> str:
     if section_type in ("results", "discussion"):
         for index, seed_output in enumerate(facts.get("seed_outputs") or []):
             parts.append(f"THE SAME SCRIPT RUN AGAIN ({index + 1}), output:\n" + seed_output.strip())
-    if facts.get("figures"):
-        lines = ["FIGURES ON DISK (the only figures that exist):"]
-        for figure in facts["figures"]:
-            lines.append(f"- {figure['path']}" + (
+    figures = paper_figures(facts)
+    if figures:
+        lines = ["FIGURES OF THE PAPER (a program puts them into the results section; the only figures and the "
+                 "only figure labels that exist; refer to one as Figure~\\ref{<label>} with the label copied "
+                 "from this list):"]
+        for figure in figures:
+            lines.append(f"- label {figure['label']}   file {figure['path']}" + (
                 f" (described by a vision model, may be wrong: {figure['analysis']})" if figure["analysis"] else ""))
+        left_out = len(facts.get("figures") or []) - len(figures)
+        if left_out > 0:
+            lines.append(f"({left_out} more plot files exist and are not in the paper; do not refer to them.)")
         parts.append("\n".join(lines))
     return "\n\n".join(parts)
 
@@ -535,19 +651,59 @@ def clean_citations(text: str, known_keys: Iterable[str]) -> tuple:
     citation goes; a \\cite left without keys is removed with the space before it.
     """
     known = set(known_keys)
+    by_lower = {}
+    for key in known:
+        by_lower.setdefault(key.lower(), []).append(key)
     removed = []
 
     def replace(match):
-        keys = [k.strip() for k in match.group(3).split(",") if k.strip()]
-        kept = [k for k in keys if k in known]
-        removed.extend(k for k in keys if k not in known)
+        if _not_a_key_list(match):
+            return match.group(0)
+        kept = []
+        for key in (k.strip() for k in match.group(3).split(",")):
+            if not key:
+                continue
+            same = by_lower.get(key.lower()) or []
+            if key in known:
+                kept.append(key)
+            elif len(same) == 1:
+                kept.append(same[0])       # the entry exists; only upper and lower case differ
+            else:
+                removed.append(key)
         if not kept:
-            return "\x00"
-        return f"\\{match.group(1)}{match.group(2)}{{{','.join(kept)}}}"
+            return _without_keys(match)
+        return f"\\{match.group(1)}{match.group(2)}{{{','.join(dict.fromkeys(kept))}}}"
 
-    cleaned = CITE.sub(replace, text)
-    cleaned = re.sub(r"[ ~]*\x00", "", cleaned)
-    return cleaned, removed
+    return _close_gaps(CITE.sub(replace, text)), removed
+
+
+_TEXTUAL_CITES = ("citet", "citeauthor", "textcite", "citealt")   # the citation is a word of the sentence
+_NOT_CITATIONS = ("citetext", "citestyle")                        # commands whose argument is not a list of keys
+
+
+def _not_a_key_list(match) -> bool:
+    r"""True when what a \cite-like command holds is not a list of keys: a macro's parameter ("\cite{#1}" in a
+    \newcommand), another command ("\citetext{see \citealp{x}}"), or a command that takes text."""
+    return "#" in match.group(3) or "\\" in match.group(3) or match.group(1).rstrip("*").lower() in _NOT_CITATIONS
+
+
+def _without_keys(match) -> str:
+    r"""What stands in for a citation that has no key left. A citation in parentheses goes, with the space before
+    it. One that is a word of the sentence ("\citet{x} show that") becomes words, or the sentence loses its
+    subject."""
+    if match.group(1).rstrip("*").lower() in _TEXTUAL_CITES:
+        return "Earlier work" if _starts_sentence(match.string, match.start()) else "earlier work"
+    return "\x00"
+
+
+def _close_gaps(text: str) -> str:
+    r"""Take out the marks (\x00) that removed citations and references left, with the punctuation that held
+    only them: "(\x00)" goes with the space before it, "(\x00; \citealp{b})" becomes "(\citealp{b})"."""
+    text = re.sub(r"(?:~|[ \t])*\(\s*\x00(?:\s*[;,]\s*\x00)*\s*\)", "", text)
+    text = re.sub(r"\(\s*\x00\s*[;,]\s*", "(", text)
+    text = re.sub(r"\s*[;,]\s*\x00\s*\)", ")", text)
+    text = re.sub(r"[;,]\s*\x00(?=\s*[;,])", "", text)          # "a; \x00; c" -> "a; c"
+    return re.sub(r"(?:~|[ \t])*\x00", "", text)
 
 
 def _numbers(text: str) -> List[str]:
@@ -632,17 +788,490 @@ def drop_repeated_sentences(text: str) -> tuple:
     return "\n".join(lines).rstrip() + "\n", removed
 
 
+MAX_PAPER_FIGURES = 6  # plots of the experiment that go into the paper
+
+
+def figure_label(name: str) -> str:
+    """The LaTeX label of a figure file: fig:<file name without extension, lower case, _ for other characters>."""
+    stem = os.path.splitext(os.path.basename(name))[0]
+    return "fig:" + re.sub(r"[^a-z0-9]+", "_", stem.lower()).strip("_")
+
+
+def paper_figures(facts: Optional[dict]) -> List[dict]:
+    """The experiment's plots that go into the paper, each with the label it gets there.
+
+    Sixteenth run: the writer was shown five plots and told it may refer to any of them, and code inserted four.
+    The reference to the fifth printed as "??" and the paper was refused for it twice. The writer is now shown
+    exactly the figures that are inserted, with their labels.
+    """
+    return [dict(figure, label=figure_label(figure["name"]))
+            for figure in ((facts or {}).get("figures") or [])[:MAX_PAPER_FIGURES]]
+
+
 def figure_block(figure: dict) -> str:
     """LaTeX for one figure of the experiment. The caption names the plot and claims nothing about it: the
     description a vision model wrote of the plot is not checked, so it does not go into the paper as fact."""
     stem = os.path.splitext(figure["name"])[0]
-    label = re.sub(r"[^a-z0-9]+", "_", stem.lower()).strip("_")
     caption = stem.replace("_", " ").strip().capitalize() + " (plot written by the experiment script)."
     return (
         "\\begin{figure}[t]\n\\centering\n"
         f"\\includegraphics[width=\\linewidth]{{{figure['path']}}}\n"
-        f"\\caption{{{caption}}}\n\\label{{fig:{label}}}\n\\end{{figure}}"
+        f"\\caption{{{caption}}}\n\\label{{{figure_label(figure['name'])}}}\n\\end{{figure}}"
     )
+
+
+# One figure from its beginning to its end; it does not reach over the beginning of another figure.
+_FIGURE_ENV = re.compile(r"\\begin\s*\{figure\*?\}(?:(?!\\begin\s*\{figure\*?\}).)*?\\end\s*\{figure\*?\}[ \t]*\n?",
+                         re.S)
+_FIGURE_BEGIN = re.compile(r"\\begin\s*\{figure\*?\}(?:\[[^\]\n]*\])?")
+_FIGURE_END = re.compile(r"\\end\s*\{figure\*?\}[ \t]*\n?")
+_FIGURE_NAME = re.compile(r"(?<=\{)figure(?=\*?\})")
+_TABULAR = re.compile(r"\\begin\s*\{tabular")
+_PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n")
+_FIGURE_PARTS = re.compile(r"\\(?:includegraphics|subfigure|subfloat)\b|\\label\{fig")
+_GRAPHIC = re.compile(r"\\includegraphics(?:\[[^\]]*\])?\{[^}]*\}")
+
+
+def _comments_blanked(text: str) -> str:
+    """`text` with every comment replaced by blanks: the same length, so that positions in both agree."""
+    return _LATEX_COMMENT.sub(lambda match: " " * len(match.group(0)), text)
+
+
+def without_comments(text: str) -> str:
+    """LaTeX source without its comments ("\\%" is a percent sign, not a comment)."""
+    return _LATEX_COMMENT.sub("", text or "")
+
+
+def _cut(text: str, blanked: str, pattern) -> tuple:
+    """Remove from `text` what `pattern` matches in `blanked`, the same text with its comments blanked.
+    Returns (text, blanked, number of matches)."""
+    spans = [match.span() for match in pattern.finditer(blanked)]
+    for start, end in reversed(spans):
+        text, blanked = text[:start] + text[end:], blanked[:start] + blanked[end:]
+    return text, blanked, len(spans)
+
+
+def strip_figures(text: str) -> tuple:
+    """Remove the figures a model wrote into a section. Returns (text, number removed).
+
+    The paper's figures are placed by code (`figure_block`), with labels that are known beforehand. A figure the
+    model writes has a label and a caption of its own choosing, points at a file that may not exist, and shows the
+    same plot a second time when code adds it too.
+
+    What stands in a comment is not a figure. Read as one, "% \\begin{figure}" in a comment took the text up
+    to the next real "\\end{figure}" with it, and a commented-out figure joined its "%" to the paragraph after
+    it, which then was a comment. Figures are looked for in the text with its comments blanked.
+    """
+    blanked = _comments_blanked(text)
+    # A table the model set inside a figure environment is the table of the section, not a plot. It stays, as
+    # a table; removed with the environment, the numbers of the section were gone.
+    for figure in reversed(list(_FIGURE_ENV.finditer(blanked))):
+        if _TABULAR.search(figure.group(0)):
+            for name in reversed(list(_FIGURE_NAME.finditer(blanked, figure.start(), figure.end()))):
+                text = text[:name.start()] + "table" + text[name.end():]
+                blanked = blanked[:name.start()] + "table" + blanked[name.end():]
+    text, blanked, removed = _cut(text, blanked, _FIGURE_ENV)
+    begins = list(_FIGURE_BEGIN.finditer(blanked))
+    for index in reversed(range(len(begins))):
+        # A "\begin{figure}" that is left has no end that LaTeX would read: the model's output stopped inside
+        # the figure, or the end stands in a comment ("\caption{5% better}\end{figure}"). The figure is what
+        # follows up to that end or, without one, up to the end of the paragraph: the text after it is the
+        # section's and stays. Not a figure at all is the command in running text ("we do not use a
+        # \begin{figure} here") with nothing of a figure after it.
+        begin = begins[index]
+        until = begins[index + 1].start() if index + 1 < len(begins) else len(text)
+        paragraph_end = _PARAGRAPH_BREAK.search(text, begin.end(), until)
+        until = paragraph_end.start() if paragraph_end else until
+        end_in_a_comment = _FIGURE_END.search(text, begin.end(), until)
+        if end_in_a_comment:
+            line_end = text.find("\n", end_in_a_comment.start())
+            until = line_end + 1 if line_end >= 0 else len(text)
+        line_start = blanked.rfind("\n", 0, begin.start()) + 1
+        if not blanked[line_start:begin.start()].strip() or _FIGURE_PARTS.search(blanked, begin.end(), until):
+            kept = len(text[:begin.start()].rstrip())
+            text, blanked, removed = text[:kept] + "\n" + text[until:], blanked[:kept] + "\n" + blanked[until:], removed + 1
+    # a "\begin{figure}" in running text: the command goes, the text stays
+    text, blanked, _ = _cut(text, blanked, _FIGURE_BEGIN)
+    text, blanked, _ = _cut(text, blanked, _FIGURE_END)
+    text, blanked, graphics = _cut(text, blanked, _GRAPHIC)
+    return text, removed + graphics
+
+
+# ---- references that cannot print as "??" ----------------------------------------------------------------------------
+#
+# LaTeX prints "??" for \ref{label} when no \label{label} exists, and compiles without an error. Nothing checked
+# this. The functions below find such references in the source and repair them: a label that differs only in
+# spelling is corrected, any other reference is replaced by words ("Figure~\ref{fig:x}" -> "the figure").
+
+_REF_COMMANDS = "ref|autoref|cref|Cref|eqref|pageref|nameref|vref"
+_REF_ITEM = re.compile(r"\\(?P<command>%s)\*?\{(?P<label>[^}]*)\}" % _REF_COMMANDS)
+_ONE_REF = r"(?:\(\\(?:%s)\*?\{[^}]*\}\)|\\(?:%s)\*?\{[^}]*\})" % (_REF_COMMANDS, _REF_COMMANDS)
+_REF_JOIN = r"(?:\s*,\s*(?:and|or)?(?:~|\s)*|(?:~|\s)+(?:and|or|to)(?:~|\s)+|\s*--\s*)"
+_REF_LEAD = (r"(?i:figures?|figs?\.?|tables?|tabs?\.?|(?:sub){0,2}sections?|(?:sub)?secs?\.?|equations?|"
+             r"eqs?\.?|eqns?\.?|appendix|appendices|algorithms?)")
+# before a reference these end an abbreviation, not a sentence: "(cf. Table 2)"
+_NOT_A_SENTENCE_END = re.compile(r"(?i)\b(?:cf|e\.g|i\.e|vs|viz|resp|approx|et al|incl)\.$")
+_REF_GROUP = re.compile(r"(?:(?<![A-Za-z\\{])(?P<lead>%s)(?:~|\\ |\s)*)?(?P<refs>%s(?:%s%s)*)"
+                        % (_REF_LEAD, _ONE_REF, _REF_JOIN, _ONE_REF))
+_LABEL = re.compile(r"\\label\{([^}]*)\}")
+_LATEX_COMMENT = re.compile(r"(?m)(?<!\\)%.*$")
+_LABEL_KINDS = {"fig": "fig", "figure": "fig", "figs": "fig", "tab": "tab", "table": "tab", "tbl": "tab",
+                "sec": "sec", "section": "sec", "subsec": "sec", "eq": "eq", "eqn": "eq", "equation": "eq",
+                "alg": "alg", "algorithm": "alg", "app": "app", "appendix": "app"}
+_KIND_WORDS = {"fig": ("the figure", "the figures"), "tab": ("the table", "the tables"),
+               "sec": ("the corresponding section", "the corresponding sections"),
+               "eq": ("the equation", "the equations"), "alg": ("the algorithm", "the algorithms"),
+               "app": ("the appendix", "the appendix")}
+
+
+def label_names(text: str) -> set:
+    """Every label a LaTeX text defines (comments are not read)."""
+    return {name.strip() for name in _LABEL.findall(_LATEX_COMMENT.sub("", text or "")) if name.strip()}
+
+
+def _label_key(label: str) -> tuple:
+    """(kind, name) of a label with spelling differences removed: 'Figure:Acc-vs-Eps.png' -> ('fig', 'acc_vs_eps')."""
+    label = re.sub(r"\.(png|pdf|jpe?g|svg|eps)$", "", label.strip().lower())
+    prefix, colon, name = label.partition(":")
+    if not colon:
+        prefix, name = "", label
+    return _LABEL_KINDS.get(prefix, prefix), re.sub(r"[^a-z0-9]+", "_", name).strip("_")
+
+
+def _starts_sentence(text: str, position: int) -> bool:
+    before = text[:position]
+    line_start = before.rfind("\n") + 1
+    at_line_start = not before[line_start:].strip(" \t~")
+    stripped = before.rstrip(" \t~\n")
+    if not stripped or re.search(r"\n[ \t]*\n[ \t~]*$", before):
+        return True
+    if _NOT_A_SENTENCE_END.search(stripped):
+        return False
+    return stripped[-1] in (".!?}" if at_line_start else ".!?")
+
+
+def repair_references(text: str, defined: Iterable[str]) -> tuple:
+    """Make every \\ref in `text` point at a label in `defined`, or replace it by words. Returns (text, fixes).
+
+    A label that matches after spelling differences are removed (upper case, '-' for '_', a file extension, a
+    missing 'fig:') is corrected. Any other reference has no target and would print as "??": it is replaced by
+    words, "the figure", "the table", "the corresponding section". In a list ("Figures 1 and ??") the missing
+    one is dropped. A wrong guess at which figure was meant would be an error in the paper; words are not.
+    """
+    defined = set(defined)
+    by_key, by_name = {}, {}
+    for label in defined:
+        kind, name = _label_key(label)
+        by_key.setdefault((kind, name), []).append(label)
+        by_name.setdefault(name, []).append(label)
+    fixes = []
+
+    def resolve(label: str, lead_kind: Optional[str] = None) -> Optional[str]:
+        if label in defined or "#" in label or "\\" in label:   # a macro's parameter is not a label
+            return label
+        kind, name = _label_key(label)
+        same = by_key.get((kind, name)) or []
+        if len(same) == 1:
+            return same[0]
+        named = by_name.get(name) or []
+        if len(named) == 1 and name and (not kind or not _label_key(named[0])[0]):
+            target_kind = _label_key(named[0])[0]
+            if lead_kind and target_kind and target_kind != lead_kind:
+                return None      # "Table~\ref{results}" does not mean the section labelled sec:results
+            return named[0]
+        return None
+
+    def replace(match):
+        lead = match.group("lead")
+        lead_kind = next((k for k in ("fig", "tab", "sec", "eq", "app", "alg")
+                          if lead and re.sub(r"^(?:sub)+", "", lead.lower()).startswith(k)), None)
+        kept, dropped, changed, per_item = [], [], False, []
+        for item in _REF_ITEM.finditer(match.group("refs")):
+            labels = [part.strip() for part in item.group("label").split(",") if part.strip()]
+            targets = [resolve(label, lead_kind) for label in labels]
+            missing = [label for label, target in zip(labels, targets) if target is None]
+            found = [target for target in targets if target is not None]
+            for label, target in zip(labels, targets):
+                if target is not None and target != label:
+                    fixes.append(f"\\ref{{{label}}} corrected to the existing label {target}")
+                    changed = True
+            for label in missing:
+                fixes.append(f"\\ref{{{label}}}: no such label (it would print as '??'); replaced by words")
+            dropped.extend((item, label) for label in missing)
+            if not labels:
+                fixes.append("\\ref{}: a reference without a label (it would print as '??'); removed")
+                dropped.append((item, ""))
+            if found:
+                kept.append(f"\\{item.group('command')}{{{','.join(found)}}}")
+            per_item.append(kept[-1] if found else None)
+        if not dropped and not changed:
+            return match.group(0)
+        if kept and not dropped:               # only spellings were corrected: keep the author's wording
+            corrected = iter(per_item)
+            return match.group(0)[:match.start("refs") - match.start()] + _REF_ITEM.sub(
+                lambda item: next(corrected, None) or item.group(0), match.group("refs"))
+        if kept:
+            listed = kept[0] if len(kept) == 1 else ", ".join(kept[:-1]) + " and~" + kept[-1]
+            if lead and len(kept) == 1:        # "Figures 1 and ??" -> "Figure 1"
+                lead = re.sub(r"(?i)^((?:sub)*section|figure|table|equation|algorithm|fig|tab|(?:sub)?sec|eq|eqn)s(\.?)$",
+                              r"\1\2", lead)
+            return (lead + "~" if lead else "") + listed
+        first_item, first_label = dropped[0]
+        kind = lead_kind or _label_key(first_label)[0] or ("eq" if first_item.group("command") == "eqref" else "")
+        words = _KIND_WORDS.get(kind)
+        if not words:
+            return "\x00"
+        phrase = words[1 if len(dropped) > 1 else 0]
+        return phrase.capitalize() if _starts_sentence(match.string, match.start()) else phrase
+
+    return _close_gaps(_REF_GROUP.sub(replace, text)), fixes
+
+
+_CITE_COMMAND = re.compile(
+    r"\\((?:[cC]ite(?:p|t|alp|alt|author|year|yearpar|num)?|parencite|textcite|autocite|footcite|fullcite|nocite)\*?)"
+    r"((?:\[[^\]]*\])*)\{([^}]*)\}")
+
+
+def repair_citations(text: str, known_keys: Iterable[str]) -> tuple:
+    """Make every citation key in `text` one of `known_keys`. Returns (text, fixes).
+
+    A key that differs only in upper and lower case is corrected; any other key has no entry and would print as
+    "?": it is removed (a \\cite left without keys goes with the space before it). With no known key at all
+    nothing is changed: an unreadable bibliography must not empty the paper of its citations.
+    """
+    known = set(known_keys)
+    if not known:
+        return text, []
+    by_lower = {}
+    for key in known:
+        by_lower.setdefault(key.lower(), []).append(key)
+    fixes = []
+
+    def replace(match):
+        if _not_a_key_list(match):
+            return match.group(0)
+        kept = []
+        for key in (k.strip() for k in match.group(3).split(",")):
+            if not key:
+                continue
+            same = by_lower.get(key.lower()) or []
+            if key in known or key == "*":
+                kept.append(key)
+            elif len(same) == 1:
+                kept.append(same[0])
+                fixes.append(f"\\cite{{{key}}} corrected to the key {same[0]}")
+            else:
+                fixes.append(f"\\cite{{{key}}}: no such entry in the bibliography (it would print as '?'); removed")
+        if not kept:
+            return _without_keys(match)
+        return f"\\{match.group(1)}{match.group(2)}{{{','.join(dict.fromkeys(kept))}}}"
+
+    return _close_gaps(_CITE_COMMAND.sub(replace, text)), list(dict.fromkeys(fixes))
+
+
+def drop_citation_keys(text: str, unknown: Iterable[str]) -> tuple:
+    """Remove the given citation keys from `text` (a \\cite left without keys goes too). Returns (text, removed)."""
+    unknown = set(unknown)
+    used = {key.strip() for match in CITE.finditer(text) for key in match.group(3).split(",") if key.strip()}
+    return clean_citations(text, used - unknown)
+
+
+def undefined_in_latex_log(log_text: str) -> dict:
+    """{"references": [...], "citations": [...]}: the names pdflatex reported as undefined in its log.
+
+    This is what prints as "??" (reference) or "?" (citation) in the PDF, by name. The log breaks its lines at
+    79 characters, in the middle of a name if need be; such lines are joined first.
+    """
+    joined, buffer = [], ""
+    for line in (log_text or "").splitlines():
+        buffer += line
+        if len(line) != 79:
+            joined.append(buffer)
+            buffer = ""
+    if buffer:
+        joined.append(buffer)
+    text = "\n".join(joined)
+
+    def unique(names):
+        return list(dict.fromkeys(name.strip() for name in names if name.strip()))
+
+    return {
+        "references": unique(re.findall(r"Warning: Reference `([^'\n]+)' on page \S+ undefined", text)),
+        "citations": unique(re.findall(r"Warning: Citation `([^'\n]+)' (?:on page \S+ )?undefined", text)),
+    }
+
+
+# ---- what can be seen in the compiled PDF -----------------------------------------------------------------------------
+
+_PDF_MARK = re.compile(r"\?\?+|\[\s*\?(?:\s*[,;]\s*\?)*\s*\]|\(\s*\?(?:\s*[,;]\s*\?)*\s*\)")
+
+
+def _pdf_pages(pdf_path: str) -> Optional[List[str]]:
+    """The text of each page; None when the file cannot be read as a PDF (or PyMuPDF is not installed)."""
+    try:
+        import pymupdf as fitz  # PyMuPDF under its current name
+    except ImportError:
+        try:
+            import fitz
+        except ImportError:
+            return None
+    try:
+        with fitz.open(pdf_path) as document:
+            return [page.get_text() for page in document]
+    except Exception:  # noqa: BLE001 - a file that is not a PDF
+        return None
+
+
+def pdf_question_marks(pdf_path: str) -> Optional[List[dict]]:
+    """Where the PDF prints "??", "[?]" or "(?)": [{"page", "mark", "context"}]. None if the PDF cannot be read.
+
+    These marks are what LaTeX prints for a reference or citation without a target. The page and the words
+    around the mark are returned, so it can be found in the source with a text search. Reading the text takes
+    under a second; the check that did this before asked a vision model about every figure first (sixteenth
+    run: five to nine minutes per check, four times).
+    """
+    pages = _pdf_pages(pdf_path)
+    if pages is None:
+        return None
+    found = []
+    for number, page_text in enumerate(pages, 1):
+        flat = " ".join(page_text.split())
+        for match in _PDF_MARK.finditer(flat):
+            found.append({"page": number, "mark": match.group(0),
+                          "context": flat[max(0, match.start() - 50):match.end() + 50]})
+    return found
+
+
+def pdf_text(pdf_path: str, limit: int = 20000) -> str:
+    """The paper as plain text, page by page; "" if the PDF cannot be read."""
+    pages = _pdf_pages(pdf_path)
+    if not pages:
+        return ""
+    text = "\n\n".join(f"[page {number}]\n{page.strip()}" for number, page in enumerate(pages, 1))
+    return text if len(text) <= limit else text[:limit] + f"\n... (cut after {limit:,} of {len(text):,} characters)"
+
+
+# ---- the last version that compiled ------------------------------------------------------------------------------------
+
+LAST_COMPILED_DIR = ".last_compiled"
+PAPER_MAIN = "final_paper"      # the paper is <PAPER_MAIN>.tex; every other .tex file in the folder is a part of it
+
+
+def is_the_paper(tex_path: str) -> bool:
+    """True for the paper's main file. Its include tree is the whole document; that of any other file is not."""
+    return os.path.splitext(os.path.basename(str(tex_path)))[0] == PAPER_MAIN
+
+
+def keep_compiled_version(tex_path: str, main: str = "final_paper") -> Optional[str]:
+    """Copy the sources, the PDF and the log of a successful compilation to <folder>/.last_compiled/.
+
+    Returns that folder. A later edit can break the paper: the compiler tool then moves the half-made PDF aside
+    and no paper is left. With this copy the last version that compiled can be put back
+    (`restore_compiled_version`). The log goes with it: after a failed compilation the log on disk describes the
+    broken version, and the names it calls undefined are not those of the PDF that is put back.
+
+    Only the paper itself (`main`.tex) is kept: a successful compilation of another file in the folder (a test
+    of one section) must not replace the kept paper by a copy that has no final_paper.pdf.
+    """
+    tex_path = os.path.abspath(tex_path)
+    folder, pdf = os.path.dirname(tex_path), os.path.splitext(tex_path)[0] + ".pdf"
+    if not os.path.isfile(pdf) or os.path.splitext(os.path.basename(tex_path))[0] != main:
+        return None
+    target, fresh = os.path.join(folder, LAST_COMPILED_DIR), os.path.join(folder, LAST_COMPILED_DIR + ".new")
+    try:
+        shutil.rmtree(fresh, ignore_errors=True)
+        os.makedirs(fresh)
+        with_the_paper = {os.path.normcase(os.path.basename(pdf)),
+                          os.path.normcase(os.path.basename(os.path.splitext(tex_path)[0] + ".log"))}
+        for name in os.listdir(folder):
+            path = os.path.join(folder, name)
+            if os.path.isfile(path) and (name.lower().endswith((".tex", ".bib")) or os.path.normcase(name) in with_the_paper):
+                shutil.copy2(path, os.path.join(fresh, name))
+        shutil.rmtree(target, ignore_errors=True)
+        os.replace(fresh, target)
+    except OSError:
+        return None
+    return target
+
+
+def restore_compiled_version(workspace: str, main: str = "final_paper") -> List[str]:
+    """Put back the sources and PDF of the last compilation that succeeded. Returns the file names restored.
+
+    Nothing is restored (empty list) when no such copy exists.
+    """
+    workspace = os.path.abspath(workspace)
+    tex = find_paper(workspace).get("tex")
+    folder = os.path.dirname(os.path.join(workspace, tex)) if tex else os.path.join(workspace, PAPER_WORKSPACE)
+    kept = os.path.join(folder, LAST_COMPILED_DIR)
+    if not os.path.isfile(os.path.join(kept, main + ".pdf")) or not os.path.isfile(os.path.join(kept, main + ".tex")):
+        return []
+    restored = []
+    for name in sorted(os.listdir(kept)):
+        try:
+            shutil.copy2(os.path.join(kept, name), os.path.join(folder, name))
+            restored.append(name)
+        except OSError:
+            pass
+    return restored
+
+
+# ---- claims about direction ----------------------------------------------------------------------------------------------
+
+_PLAIN_NUMBER = r"\d+(?:\.\d+)?"
+_FROM_TO = re.compile(
+    r"\bfrom\s+(?P<a>%(n)s)\s*(?P<ap>\\?%%)?\s+to\s+(?P<b>%(n)s)\s*(?P<bp>\\?%%)?"
+    r"(?P<more>(?:\s*(?:,\s*(?:and\s+)?|and\s+)%(n)s\s*(?:\\?%%)?)*)" % {"n": _PLAIN_NUMBER})
+_DOWN_WORD = re.compile(r"\b(?:decreas|reduc|drop|fall|fell|declin|lower|shrink|shrank|diminish)\w*", re.I)
+_UP_WORD = re.compile(r"\b(?:increas\w*|rise|rises|rising|risen|rose|grow\w*|grew|rais\w*|climb\w*)", re.I)
+# Words between the direction word and "from" that show the numbers belong to something else: the setting that
+# was varied ("decreases as epsilon goes from 0.0 to 0.2", "drops when the rate is raised from ..."), not the
+# quantity that moved.
+_OTHER_SUBJECT = re.compile(
+    r"\b(?:as|when|while|where|whereas|if|because|since|although|though|with|for|over|across|between|and|but|or|"
+    r"goes|going|went|varies|varied|vary|varying|ranges|ranging|ranged|sweeps|swept|sweeping|moves|moved|moving|"
+    r"changes|changed|changing|is|are|was|were|be|been)\b|[.;:()]", re.I)
+_NOT_A_VALUE_AFTER = re.compile(r"\s*(?:\\?%)?\s*(?:of|is|are|was|were|points?|percentage|percent|times|seeds?|runs?|"
+                                r"epochs?|steps?)\b", re.I)
+MAX_WORDS_TO_FROM = 6
+
+
+def direction_contradictions(text: str) -> List[str]:
+    """Sentences that name a direction and give numbers that go the other way.
+
+    Sixteenth run, abstract: "mean ECE decreasing from 0.0426 to 0.0395 and 0.0697". 0.0697 is an increase. Only
+    the plain form "<falls|rises> [a few words] from A to B [and C]" is read, where the numbers are the values
+    of what falls or rises. A sentence this does not understand is left alone: a wrong entry here costs a
+    rewrite of a section and hands the reviewer a defect that is none, a missed one costs nothing. So
+    "ECE decreases as the smoothing value goes from 0.0 to 0.2" is not read (the numbers are the setting).
+    Each entry names the claim and the number that contradicts it.
+    """
+    stripped = _LATEX_COMMENT.sub("", text or "")
+    found = []
+    for match in _FROM_TO.finditer(stripped):
+        start = max(stripped.rfind(". ", 0, match.start()), stripped.rfind(".\n", 0, match.start()),
+                    stripped.rfind("\n\n", 0, match.start()), match.start() - 160, -1) + 1
+        window = stripped[start:match.start()]
+        verbs = [(v.start(), v.end(), "down") for v in _DOWN_WORD.finditer(window)] + \
+                [(v.start(), v.end(), "up") for v in _UP_WORD.finditer(window)]
+        if not verbs:
+            continue
+        position, verb_end, direction = max(verbs)
+        between = window[verb_end:]
+        if len(between.split()) > MAX_WORDS_TO_FROM or _OTHER_SUBJECT.search(between):
+            continue
+        first = match.group("a")
+        if ("." in first) != ("." in match.group("b")) or bool(match.group("ap")) != bool(match.group("bp")):
+            continue             # "from 1 to 0.5", "from 0.56 to 55%": not two values of one quantity
+        more = [n for n in re.findall(_PLAIN_NUMBER, match.group("more") or "") if ("." in n) == ("." in first)]
+        if more and _NOT_A_VALUE_AFTER.match(stripped, match.end()):
+            more = more[:-1]     # "... to 0.57 and 0.01 of that is noise": the last number starts something new
+        others = [match.group("b")] + more
+        wrong = [n for n in others if (float(n) > float(first) if direction == "down" else float(n) < float(first))]
+        if wrong:
+            claim = " ".join(stripped[start + position:match.end()].split())
+            found.append(f'"{claim[:200]}": {", ".join(wrong)} is '
+                         f'{"larger" if direction == "down" else "smaller"} than {first}')
+    return list(dict.fromkeys(found))
 
 
 def number_sources(facts: dict) -> List[str]:
@@ -673,3 +1302,50 @@ def paper_number_check(workspace: str) -> Optional[dict]:
         if numbers:
             found[section + ".tex"] = numbers
     return found
+
+
+def paper_direction_check(workspace: str) -> dict:
+    """{section file: claims whose own numbers contradict them} for the sections on disk."""
+    folder = os.path.join(os.path.abspath(workspace), PAPER_WORKSPACE)
+    found = {}
+    for section in ("abstract",) + SECTION_LABELS:
+        claims = direction_contradictions(_read(os.path.join(folder, section + ".tex"), 200_000))
+        if claims:
+            found[section + ".tex"] = claims
+    return found
+
+
+def paper_defects(workspace: str) -> List[str]:
+    """What code can see is wrong with the compiled paper, one line per defect. Empty list: nothing found.
+
+    Read from the files: marks in the PDF's text, the names pdflatex reported as undefined, numbers that are
+    not in the experiment's output, and claims that their own numbers contradict. The reviewer and the
+    proofreader get these lines in their task; a paper is never refused for them.
+    """
+    workspace = os.path.abspath(workspace)
+    paper = find_paper(workspace)
+    lines = []
+    if "pdf" in paper:
+        marks = pdf_question_marks(os.path.join(workspace, paper["pdf"])) or []
+        for mark in marks[:6]:
+            lines.append(f"The PDF prints {mark['mark']} on page {mark['page']} (a reference or citation without a "
+                         f"target): \"...{mark['context']}...\"")
+        if len(marks) > 6:
+            lines.append(f"... and {len(marks) - 6} more such marks")
+    if "tex" in paper and lines:   # the log names what the marks above are; without marks it may be an older log
+        log = os.path.splitext(os.path.join(workspace, paper["tex"]))[0] + ".log"
+        undefined = undefined_in_latex_log(_read(log, 2_000_000))
+        if undefined["references"]:
+            lines.append("pdflatex reported these \\ref labels as undefined: " + ", ".join(undefined["references"][:10]))
+        if undefined["citations"]:
+            lines.append("pdflatex reported these citation keys as undefined: " + ", ".join(undefined["citations"][:10]))
+    try:
+        numbers = paper_number_check(workspace) or {}
+    except Exception:  # noqa: BLE001 - a summary that cannot be read is not a defect of the paper
+        numbers = {}
+    for name, values in numbers.items():
+        lines.append(f"{name} contains numbers that are not in the experiment's output: {', '.join(values[:8])}")
+    for name, claims in paper_direction_check(workspace).items():
+        for claim in claims[:3]:
+            lines.append(f"{name} states a direction that its own numbers contradict: {claim}")
+    return lines

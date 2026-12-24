@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import shutil
 import re
+import unicodedata
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 from smolagents import Tool
@@ -67,6 +68,11 @@ class LaTeXCompilerTool(Tool):
         self.model = get_raw_model(model)
         # Outcome of the latest forward() call: {"success", "file", "errors"}; None before the first one.
         self.last_result = None
+        # The same for the latest call that compiled the paper itself (final_paper.tex). How the paper stands is
+        # read from this one: a section file compiled by itself fails, and that says nothing about the paper.
+        self.last_paper_result = None
+        # Names pdflatex still reported as undefined after the latest successful compilation (they print as "?").
+        self.last_undefined = []
 
         # Initialize citation search tool for automated resolution
         try:
@@ -90,13 +96,19 @@ class LaTeXCompilerTool(Tool):
             parsed = json.loads(result)
         except ValueError:
             return result
+        from ...paper_workspace import is_the_paper
+        the_paper = is_the_paper(latex_file_path)
         errors = parsed.get("compilation_errors") or ([parsed["error"]] if parsed.get("error") else [])
+        undefined = list(parsed.get("undefined_references") or []) + list(parsed.get("undefined_citations") or [])
         result = self._short_result(parsed, latex_file_path)
         self.last_result = {
             "success": bool(parsed.get("success")),
             "file": latex_file_path,
             "errors": [str(e)[:300] for e in errors[:3]],
         }
+        if the_paper:
+            self.last_paper_result = self.last_result
+            self.last_undefined = undefined
         try:
             tex_path = latex_file_path
             if self.working_dir and not os.path.isabs(tex_path):
@@ -106,12 +118,23 @@ class LaTeXCompilerTool(Tool):
             if parsed.get("success"):
                 if os.path.exists(failed_pdf):
                     os.remove(failed_pdf)
+                # A later edit may break the paper; this copy is what the agents put back then.
+                from ...paper_workspace import keep_compiled_version
+                keep_compiled_version(tex_path)
             elif os.path.exists(pdf_path):
                 os.replace(pdf_path, failed_pdf)
                 parsed["note"] = (
                     f"The PDF of this failed compilation was moved to {os.path.basename(failed_pdf)}; "
                     f"{os.path.basename(pdf_path)} exists only after a compilation that succeeds."
                 )
+                from ...paper_workspace import LAST_COMPILED_DIR
+                if the_paper and os.path.isfile(
+                        os.path.join(os.path.dirname(tex_path), LAST_COMPILED_DIR, os.path.basename(pdf_path))):
+                    parsed["note"] += (
+                        f" The last version that compiled is kept in {LAST_COMPILED_DIR}/ (sources and PDF). If "
+                        "you cannot fix this error, say so in your final answer: that version is put back "
+                        "automatically. Do not copy files from that folder yourself."
+                    )
                 result = json.dumps(parsed, indent=1)
         except Exception:  # e.g. the .tex file does not exist: there is no PDF to move either
             pass
@@ -144,10 +167,37 @@ class LaTeXCompilerTool(Tool):
         fixes = [str(f) for f in parsed.get("fixes_applied") or []]
         if len(fixes) > 12:
             parsed["fixes_applied"] = fixes[:12] + [f"... and {len(fixes) - 12} more (see the full log file)"]
+        from ...paper_workspace import PAPER_MAIN, is_the_paper
+        if not is_the_paper(latex_file_path):
+            # A section compiled by itself, or a test file that includes one section: labels and citations of
+            # the other files are undefined in it, and that is no defect of the paper.
+            for key in ("undefined_references", "undefined_citations", "no_citation_resolved"):
+                parsed.pop(key, None)
+            parsed["this_file_is_not_the_paper"] = (
+                f"The paper is {PAPER_MAIN}.tex, which includes the section files. A section file cannot be "
+                "compiled by itself (it has no \\documentclass), and in any other file the references to labels "
+                f"of the other sections are undefined. Nothing was repaired here. Compile {PAPER_MAIN}.tex to "
+                "check the paper."
+            )
         if parsed.get("success"):
-            warnings = sorted(set(re.findall(r"(?:LaTeX|Package \w+) Warning: ((?:Citation|Reference)[^\n]*undefined)", full)))
-            if warnings:
-                parsed["undefined_citations_or_references"] = warnings[:10]
+            for key in ("undefined_references", "undefined_citations"):
+                if not parsed.get(key):
+                    parsed.pop(key, None)
+            if not parsed.get("no_citation_resolved"):
+                parsed.pop("no_citation_resolved", None)
+            if parsed.get("no_citation_resolved"):
+                parsed["note"] = (
+                    "The PDF was made, but NO citation of the paper was resolved: every citation prints as '?'. "
+                    "BibTeX produced no entries (see the lines starting with 'bibtex' in the full log file). "
+                    "Do not remove the citations from the text. Look at references.bib for an entry with a "
+                    "missing brace or comma; if you cannot find the cause, say so in your final answer."
+                )
+            elif parsed.get("undefined_references") or parsed.get("undefined_citations"):
+                parsed["note"] = (
+                    "The PDF was made, but the names listed as undefined have no target: a reference prints as "
+                    "'??' and a citation as '?'. They could not be repaired automatically. Search the section "
+                    "files for each name with search_keyword and remove that \\ref or \\cite, then compile again."
+                )
             return json.dumps(parsed, indent=1)
         errors = [str(e)[:400] for e in parsed.get("compilation_errors") or []]
         parsed["compilation_errors"] = errors[: self.MAX_ERRORS_SHOWN]
@@ -160,9 +210,57 @@ class LaTeXCompilerTool(Tool):
             parsed["first_error_in_log"] = "\n".join(line[:200] for line in lines[start:first + self.ERROR_CONTEXT_LINES])
             parsed["how_to_read_it"] = (
                 "The line starting with '!' is the error; 'l.<number>' below it is the line of the file being "
-                "read. Fix that line in the section file with modify_file. Do not edit .sty, .bst or .cls files."
+                "read. Fix that line in the section file. Do not edit .sty, .bst or .cls files."
             )
+            if self._error_is_in_the_bibliography(lines[:first]):
+                parsed["how_to_read_it"] = (
+                    "The line starting with '!' is the error. pdflatex was reading the .bbl file, the "
+                    "bibliography that BibTeX writes from references.bib: the fault is in an entry of "
+                    "references.bib, not in a section file. The words after 'l.<number>' are from that entry. "
+                    "Most often it is a character LaTeX reads as a command (&, %, #, _ or ^ in a title or a "
+                    "journal name): put a backslash before it in references.bib with replace_text, then "
+                    "compile again. Do not edit the .bbl file."
+                )
+            unprintable = self._UNPRINTABLE.search("\n".join(lines[first:first + self.ERROR_CONTEXT_LINES]))
+            if unprintable:
+                parsed["how_to_read_it"] = (
+                    f"pdflatex cannot print the character U+{unprintable.group(1).upper()} that the error shows, "
+                    "and it has no plain form that code could put in its place without changing what the text "
+                    "says. Find the character with search_keyword in the section files and in references.bib "
+                    "and replace it there with replace_text: a symbol by its LaTeX command in a formula, "
+                    "letters of another script by Latin letters. Then compile again."
+                )
         return json.dumps(parsed, indent=1)
+
+    # "(./final_paper.bbl": pdflatex opening the bibliography. "No file final_paper.bbl." opens nothing.
+    _BBL_OPENED = re.compile(r"\([^()\s]*\.bbl")
+    # A report about a badly filled line, with the text of the paragraph pdflatex shows below it.
+    _BOX_REPORT = re.compile(r"(?m)^(?:Under|Over)full \\[hv]box[^\n]*\n(?:[^\n]+\n)*")
+
+    @classmethod
+    def _error_is_in_the_bibliography(cls, lines_before_error: List[str]) -> bool:
+        """True when pdflatex had opened the .bbl file and not closed it when the error came. pdflatex prints
+        "(" and the name when it opens a file and ")" when it closes it.
+
+        The name alone does not say it: the first pass prints "No file final_paper.bbl." when there is no
+        bibliography yet, and every error after that line was reported as one of references.bib. A ")" in
+        the text of a paragraph that pdflatex shows with an "Underfull" report closes no file either.
+        """
+        text = "\n".join(lines_before_error) + "\n"
+        text = re.sub(r"(?m)^(.{79})\n", r"\1", text)        # pdflatex breaks its lines after 79 characters
+        text = cls._BOX_REPORT.sub("", text)
+        openings = list(cls._BBL_OPENED.finditer(text))
+        if not openings:
+            return False
+        depth = 0                      # files opened inside the .bbl; below zero, the .bbl itself was closed
+        for character in text[openings[-1].end():]:
+            if character == "(":
+                depth += 1
+            elif character == ")":
+                depth -= 1
+                if depth < 0:
+                    return False
+        return True
 
     def _compile(self, latex_file_path: str, research_context: str = "",
                  max_fix_iterations: int = 3, force_compile: bool = False) -> str:
@@ -213,26 +311,87 @@ class LaTeXCompilerTool(Tool):
                 fixes_applied.extend(citation_log)
                 compilation_log.append(f"Applied citation resolution: {', '.join(citation_log)}")
 
+            # The repairs below read the whole document: every label, every bibliography key. Only the paper's
+            # main file gives that. For a section compiled by itself, or a test file that includes one section,
+            # every reference to another section would count as missing and be replaced by words in the real
+            # section file. They are made for the paper only.
+            from ...paper_workspace import is_the_paper
+            the_paper = is_the_paper(latex_file_path)
+
+            # A title with "&" or "%" in references.bib stops pdflatex inside the bibliography.
+            if the_paper:
+                printable, bib_log = self._make_bibliography_printable(latex_file_path)
+                if printable:
+                    fixes_applied.extend(bib_log)
+                    compilation_log.append(f"Made the bibliography printable: {', '.join(bib_log)}")
+
+            # \ref to a label that does not exist prints as "??", \cite of a key that is not in the bibliography
+            # as "?", and pdflatex reports success either way. Sixteenth run: one such mark, and the paper was
+            # refused twice for it with a message that named neither the label nor the file. Repaired here.
+            if the_paper:
+                repaired, repair_log = self._repair_references_and_citations(latex_file_path)
+                if repaired:
+                    fixes_applied.extend(repair_log)
+                    compilation_log.append(f"Repaired references and citations: {', '.join(repair_log)}")
+
             # Attempt compilation with auto-fixing
+            repaired_from_log = False
             for iteration in range(max_fix_iterations + 1):
                 compilation_log.append(f"\n--- Compilation Attempt {iteration + 1} ---")
-                
+
                 # Compile to PDF
                 compile_result = self._compile_latex_to_pdf(latex_file_path)
                 compilation_log.extend(compile_result['log'])
-                
+
                 if compile_result['success']:
-                    # Success!
+                    # What pdflatex itself still calls undefined (for example a key that BibTeX rejected):
+                    # removed by name, then one more compilation.
+                    undefined = self._undefined_names(latex_file_path)
+                    if the_paper and (undefined["references"] or undefined["citations"]) and not repaired_from_log:
+                        repaired_from_log = True
+                        before_repair = self._document_texts(latex_file_path)
+                        repaired, repair_log = self._repair_undefined_names(latex_file_path, undefined)
+                        if repaired:
+                            again = self._compile_latex_to_pdf(latex_file_path)
+                            compilation_log.extend(again['log'])
+                            if again['success']:
+                                fixes_applied.extend(repair_log)
+                                compilation_log.append(
+                                    f"Repaired what pdflatex reported as undefined: {', '.join(repair_log)}")
+                            else:
+                                # a repair must never cost the paper: undo it and compile the version that worked
+                                for path, text in before_repair.items():
+                                    with open(path, 'w', encoding='utf-8') as f:
+                                        f.write(text)
+                                compilation_log.append("The repair of undefined names did not compile; it was undone.")
+                                again = self._compile_latex_to_pdf(latex_file_path)
+                                compilation_log.extend(again['log'])
+                                if not again['success']:
+                                    compile_result = again
+                                    break
+                            compile_result = again
+                            undefined = self._undefined_names(latex_file_path)
                     return json.dumps({
                         "success": True,
                         "pdf_path": compile_result['pdf_path'],
                         "fixes_applied": fixes_applied,
+                        "undefined_references": undefined["references"],
+                        "undefined_citations": undefined["citations"],
+                        "no_citation_resolved": bool(undefined["citations"]) and self._no_citation_resolved(
+                            latex_file_path, undefined),
                         "compilation_log": compilation_log,
                         "iterations_used": iteration + 1
                     })
                 
                 # If failed and we have more iterations, try to auto-fix
                 if iteration < max_fix_iterations:
+                    # A character pdflatex names as one it cannot print: replaced, and the paper compiled again.
+                    replaced, replace_log = self._replace_unprintable_characters(latex_file_path, compile_result)
+                    if replaced:
+                        fixes_applied.extend(replace_log)
+                        compilation_log.append(
+                            f"Replaced characters pdflatex cannot print: {', '.join(replace_log)}")
+                        continue
                     compilation_log.append("Attempting auto-fix...")
                     fixed = self._auto_fix_common_errors(latex_file_path, compile_result['errors'])
                     if fixed:
@@ -281,16 +440,265 @@ class LaTeXCompilerTool(Tool):
                 "pdf_path": None
             })
 
+    @staticmethod
+    def _read_text(path: str) -> str:
+        try:
+            with open(path, 'r', encoding='utf-8', errors='replace') as f:
+                return f.read()
+        except OSError:
+            return ""
+
+    def _document_texts(self, latex_file_path: str) -> Dict[str, str]:
+        """{path: text} of the main file and the files it includes."""
+        return {path: self._read_text(path) for path in self._find_all_latex_files(latex_file_path)
+                if os.path.exists(path)}
+
+    def _bibliography_files(self, latex_file_path: str, texts: Dict[str, str]) -> List[str]:
+        """The .bib files the document names (references.bib when it names none)."""
+        main_dir = os.path.dirname(latex_file_path)
+        names = [name.strip() for text in texts.values()
+                 for listed in re.findall(r'\\(?:bibliography|addbibresource)\{([^}]*)\}', text)
+                 for name in listed.split(',') if name.strip()]
+        return [os.path.join(main_dir, name if name.endswith(".bib") else name + ".bib")
+                for name in dict.fromkeys(names or ["references"])]
+
+    def _make_bibliography_printable(self, latex_file_path: str) -> tuple[bool, List[str]]:
+        """Before compiling: escape what LaTeX cannot print as it stands in the .bib files of the paper.
+
+        BibTeX copies a title into the .bbl file as it is. "&", "%", "#" or "_" there, or a Greek letter, stops
+        pdflatex in its second pass with an error on a line of a file no agent wrote.
+        """
+        from ...paper_workspace import sanitize_bibliography
+        changed, fixes = False, []
+        try:
+            for bib in self._bibliography_files(latex_file_path, self._document_texts(latex_file_path)):
+                try:
+                    with open(bib, 'r', encoding='utf-8', newline='') as f:
+                        original = f.read()
+                except (OSError, UnicodeDecodeError):
+                    continue
+                text = original.replace("\r\n", "\n")
+                counts = {ch: text.count(ch) for ch in self.UNICODE_REPLACEMENTS if ch in text}
+                for ch in counts:
+                    text = text.replace(ch, self.UNICODE_REPLACEMENTS[ch])
+                text, bib_fixes = sanitize_bibliography(text)
+                name = os.path.basename(bib)
+                if counts:
+                    fixes.append(f"{name}: replaced unicode " + ", ".join(f"{c}x{n}" for c, n in counts.items()))
+                fixes.extend(f"{name}: {fix}" for fix in bib_fixes)
+                if "\r\n" in original:
+                    text = text.replace("\n", "\r\n")
+                if text != original:
+                    with open(bib, 'w', encoding='utf-8', newline='') as f:
+                        f.write(text)
+                    changed = True
+        except Exception as e:  # noqa: BLE001 - a check that cannot run must not stop the compilation
+            return False, [f"bibliography check error: {e}"]
+        return changed, fixes
+
+    _UNPRINTABLE = re.compile(r"Unicode char(?:acter)?[^\n(]*\(U\+([0-9A-Fa-f]{4,6})\)")
+    _PLAIN_TEXT = re.compile(r"[A-Za-z0-9 .,;:!?'()/+=*-]+")
+    # Symbols pdflatex may name as unprintable, each with the LaTeX command that prints it.
+    _SYMBOL_COMMANDS = {
+        "∈": "in", "∉": "notin", "∋": "ni", "≪": "ll", "≫": "gg", "∆": "Delta", "∇": "nabla", "∂": "partial",
+        "⋅": "cdot", "∙": "cdot", "∘": "circ", "◦": "circ", "∼": "sim", "≃": "simeq", "≅": "cong", "≡": "equiv",
+        "∝": "propto", "√": "surd", "∑": "sum", "∏": "prod", "∫": "int", "∀": "forall", "∃": "exists",
+        "∅": "emptyset", "∩": "cap", "∪": "cup", "⊂": "subset", "⊃": "supset", "⊆": "subseteq", "⊇": "supseteq",
+        "∧": "wedge", "∨": "vee", "⊕": "oplus", "⊗": "otimes", "⊙": "odot", "⊥": "perp", "∥": "parallel",
+        "∗": "ast", "⋆": "star", "★": "star", "ℓ": "ell", "ℏ": "hbar", "↑": "uparrow", "↓": "downarrow",
+        "↔": "leftrightarrow", "⇒": "Rightarrow", "⇐": "Leftarrow", "⇔": "Leftrightarrow", "↦": "mapsto",
+        "⟶": "longrightarrow", "⟵": "longleftarrow", "≲": "lesssim", "≳": "gtrsim", "≺": "prec", "≻": "succ",
+        "⊤": "top", "∖": "setminus", "∣": "mid", "∤": "nmid", "∓": "mp", "≜": "triangleq", "□": "square",
+        "■": "blacksquare", "△": "triangle", "•": "bullet", "✗": "times", "✘": "times", "✔": "checkmark",
+        "Ξ": "Xi", "Π": "Pi", "Υ": "Upsilon", "ϵ": "epsilon", "ϑ": "vartheta", "ϕ": "phi", "ϱ": "varrho",
+        "ℝ": "mathbb{R}", "ℕ": "mathbb{N}", "ℤ": "mathbb{Z}", "ℚ": "mathbb{Q}", "ℂ": "mathbb{C}",
+        "𝔼": "mathbb{E}", "ℙ": "mathbb{P}", "𝒩": "mathcal{N}", "ℒ": "mathcal{L}", "𝒟": "mathcal{D}",
+        "𝒪": "mathcal{O}",
+    }
+    # Letters that have no accent to take away, with the letters usually written for them.
+    _LETTERS_WITHOUT_AN_ACCENT = {
+        "đ": "d", "Đ": "D", "ð": "d", "Ð": "D", "ł": "l", "Ł": "L", "ø": "o", "Ø": "O", "ħ": "h", "Ħ": "H",
+        "ŧ": "t", "Ŧ": "T", "ı": "i", "ŋ": "n", "Ŋ": "N", "þ": "th", "Þ": "Th", "ß": "ss", "æ": "ae", "Æ": "AE",
+        "œ": "oe", "Œ": "OE",
+    }
+
+    @classmethod
+    def _printable_form(cls, character: str) -> Optional[str]:
+        """What can stand for `character` in a paper that pdflatex compiles, or None when nothing says the same."""
+        if character in cls._SYMBOL_COMMANDS:
+            return "\\ensuremath{\\%s}" % cls._SYMBOL_COMMANDS[character]
+        if character in cls._LETTERS_WITHOUT_AN_ACCENT:
+            return cls._LETTERS_WITHOUT_AN_ACCENT[character]
+        category = unicodedata.category(character)
+        if category in ("Cf", "Cc", "Mn", "Mc", "Me"):     # shows nothing by itself: a zero-width space, an accent
+            return ""
+        if category == "Pd" or character == "\u2212":
+            return "-"
+        if category == "Zs":
+            return " "
+        plain = unicodedata.normalize("NFKC", character).replace("\u2044", "/")
+        if cls._PLAIN_TEXT.fullmatch(plain):
+            return plain
+        letters = "".join(c for c in unicodedata.normalize("NFKD", character) if not unicodedata.combining(c))
+        if letters.isascii() and letters.isalpha():
+            return letters                                  # a letter with an accent pdflatex has no glyph for
+        return None
+
+    def _replace_unprintable_characters(self, latex_file_path: str, compile_result: dict) -> tuple[bool, List[str]]:
+        """After a failed compilation: replace the characters pdflatex itself named as unprintable.
+
+        "! LaTeX Error: Unicode character X (U+2010) not set up for use with LaTeX" stops the compilation for a
+        hyphen that a publisher's metadata wrote as U+2010, a minus sign, a script letter in a title. The table
+        of replacements above holds the common ones; for any other, pdflatex's report gives the code point.
+        That character is replaced in the document's files and its .bib files by what says the same: a symbol
+        by its LaTeX command, a letter with an accent pdflatex cannot set by the letter, a dash by "-", a
+        ligature by its letters; a character that shows nothing (a zero-width space) is removed.
+
+        A character that has no such form is left where it is, and the error with it. Taking it out made the
+        paper compile and changed what it says without a word: "p ≪ 0.05" became "p 0.05" and a name lost a
+        letter. The agent is told which character it is and replaces it.
+        """
+        report = "\n".join([str(compile_result.get("raw_latex_log") or "")]
+                           + [str(error) for error in compile_result.get("errors") or []])
+        replacements = {}
+        for point in dict.fromkeys(match.group(1) for match in self._UNPRINTABLE.finditer(report)):
+            try:
+                character = chr(int(point, 16))
+            except (ValueError, OverflowError):
+                continue
+            if ord(character) < 128:
+                continue
+            printable = self._printable_form(character)
+            if printable is not None:
+                replacements[character] = printable
+        if not replacements:
+            return False, []
+        accents = any(unicodedata.combining(character) for character in replacements)
+        changed, fixes = False, []
+        try:
+            main_dir = os.path.dirname(latex_file_path)
+            paths = [path for path in self._find_all_latex_files(latex_file_path) if os.path.exists(path)]
+            paths += self._bibliography_files(latex_file_path, self._document_texts(latex_file_path))
+            for path in dict.fromkeys(paths):
+                try:
+                    with open(path, 'r', encoding='utf-8', newline='') as f:
+                        original = f.read()
+                except (OSError, UnicodeDecodeError):
+                    continue
+                # "e" followed by an accent of its own is the letter "é", which pdflatex prints
+                text = unicodedata.normalize("NFC", original) if accents else original
+                for character, printable in replacements.items():
+                    if character in text:
+                        text = text.replace(character, printable)
+                        fixes.append(f"{os.path.relpath(path, main_dir)}: U+{ord(character):04X} cannot be printed "
+                                     "by pdflatex; " + (f"replaced by '{printable}'" if printable
+                                                        else "removed (it shows nothing by itself)"))
+                if text != original:
+                    with open(path, 'w', encoding='utf-8', newline='') as f:
+                        f.write(text)
+                    changed = True
+        except Exception as e:  # noqa: BLE001 - a repair that cannot run must not hide the compilation's own error
+            return False, [f"unprintable character repair error: {e}"]
+        return changed, fixes
+
+    def _bibliography_keys(self, latex_file_path: str, texts: Dict[str, str]) -> set:
+        """The keys a \\cite can resolve to: entries of the .bib files the document names, and its \\bibitem keys."""
+        keys = set()
+        for bib in self._bibliography_files(latex_file_path, texts):
+            keys.update(re.findall(r'@\w+\s*\{\s*([^,\s]+)\s*,', self._read_text(bib)))
+        for text in texts.values():
+            keys.update(key.strip() for key in re.findall(r'\\bibitem(?:\[[^\]]*\])?\{([^}]*)\}', text))
+        return keys
+
+    def _write_repaired(self, latex_file_path: str, texts: Dict[str, str], repair) -> tuple[bool, List[str]]:
+        """Apply `repair(text) -> (text, fixes)` to every file of the document; write the ones that changed."""
+        main_dir, changed, fixes = os.path.dirname(latex_file_path), False, []
+        for path, text in texts.items():
+            repaired, file_fixes = repair(text)
+            if repaired != text:
+                with open(path, 'w', encoding='utf-8') as f:
+                    f.write(repaired)
+                changed = True
+            fixes.extend(f"{os.path.relpath(path, main_dir)}: {fix}" for fix in file_fixes)
+        return changed, fixes
+
+    def _repair_references_and_citations(self, latex_file_path: str) -> tuple[bool, List[str]]:
+        """Before compiling: every \\ref gets an existing label or becomes words, every \\cite key is in the bibliography."""
+        from ...paper_workspace import label_names, repair_citations, repair_references
+        try:
+            texts = self._document_texts(latex_file_path)
+            labels = set().union(*(label_names(text) for text in texts.values())) if texts else set()
+            keys = self._bibliography_keys(latex_file_path, texts)
+
+            def repair(text):
+                text, ref_fixes = repair_references(text, labels)
+                text, cite_fixes = repair_citations(text, keys)
+                return text, ref_fixes + cite_fixes
+
+            return self._write_repaired(latex_file_path, texts, repair)
+        except Exception as e:  # noqa: BLE001 - a repair that cannot run must not stop the compilation
+            return False, [f"reference repair error: {e}"]
+
+    def _undefined_names(self, latex_file_path: str) -> Dict[str, List[str]]:
+        """What the log of the last pdflatex pass reports as undefined, by name."""
+        from ...paper_workspace import undefined_in_latex_log
+        return undefined_in_latex_log(self._read_text(os.path.splitext(latex_file_path)[0] + ".log"))
+
+    def _cited_keys(self, texts: Dict[str, str]) -> set:
+        """Every citation key the document prints (a macro's parameter is not a key; a \\cite in a comment is
+        not printed, and pdflatex reports nothing for it: counted as cited, it read as "one citation resolved"
+        when none had, and every real citation was removed)."""
+        from ...paper_workspace import CITE, without_comments
+        return {key.strip() for text in texts.values() for match in CITE.finditer(without_comments(text))
+                for key in match.group(3).split(",")
+                if key.strip() and "\\" not in match.group(3) and "#" not in match.group(3)}
+
+    def _no_citation_resolved(self, latex_file_path: str, undefined: Dict[str, List[str]]) -> bool:
+        """True when pdflatex reports every key the document cites as undefined: the bibliography produced
+        nothing (BibTeX stopped at a broken entry, a style file is missing, bibtex was not found)."""
+        try:
+            cited = self._cited_keys(self._document_texts(latex_file_path))
+        except Exception:  # noqa: BLE001
+            return False
+        return bool(cited) and not (cited - set(undefined["citations"]))
+
+    def _repair_undefined_names(self, latex_file_path: str, undefined: Dict[str, List[str]]) -> tuple[bool, List[str]]:
+        """After compiling: remove by name what pdflatex reported as undefined.
+
+        Citations are removed only when at least one citation of the paper did resolve. When none did, the
+        bibliography itself failed, and removing "the undefined keys" would delete every citation of the paper
+        from its text; they stay, and the result says so.
+        """
+        from ...paper_workspace import drop_citation_keys, label_names, repair_references
+        try:
+            texts = self._document_texts(latex_file_path)
+            labels = set().union(*(label_names(text) for text in texts.values())) if texts else set()
+            labels -= set(undefined["references"])
+            keep_citations = self._no_citation_resolved(latex_file_path, undefined)
+
+            def repair(text):
+                text, ref_fixes = repair_references(text, labels)
+                removed = []
+                if not keep_citations:
+                    text, removed = drop_citation_keys(text, undefined["citations"])
+                return text, ref_fixes + [
+                    f"\\cite{{{key}}}: BibTeX produced no entry for this key (it would print as '?'); removed"
+                    for key in dict.fromkeys(removed)]
+
+            return self._write_repaired(latex_file_path, texts, repair)
+        except Exception as e:  # noqa: BLE001
+            return False, [f"reference repair error: {e}"]
+
     def _resolve_citations_automatically(self, latex_file_path: str) -> tuple[bool, List[str]]:
         """
         Automatically resolve [CITE:...] tokens in LaTeX file and all included files.
 
         This method:
-        1. Processes the main LaTeX file and all \input{} files recursively
+        1. Processes the main LaTeX file and all \\input{} files recursively
         2. Searches for all [CITE:description] patterns in each file
         3. For each pattern, checks if relevant citation exists in references.bib
         4. If not, uses citation search tool to find and add citations
-        5. Replaces [CITE:description] with proper \cite{key} format
+        5. Replaces [CITE:description] with proper \\cite{key} format
         6. Repeats until no [CITE:...] patterns remain
 
         Returns:
@@ -333,34 +741,32 @@ class LaTeXCompilerTool(Tool):
             return False, [f"citation resolution error: {str(e)}"]
 
     def _find_all_latex_files(self, main_file_path: str) -> List[str]:
-        """Find all LaTeX files that need citation processing (main + \input{} files)."""
+        """The main file and every file it includes with \\input or \\include, however deep.
+
+        Only the files named in the main file used to be read. A label in a file that a section includes
+        (results.tex includes results_table.tex) was then unknown, and a correct reference to it was replaced
+        by words. LaTeX looks included files up from the folder of the main file, at every depth.
+        """
         files_to_process = [main_file_path]
         main_dir = os.path.dirname(main_file_path)
-
-        try:
-            with open(main_file_path, 'r', encoding='utf-8') as f:
-                content = f.read()
-
-            # Find all \input{filename} commands
-            input_pattern = r'\\input\{([^}]+)\}'
-            input_matches = re.findall(input_pattern, content)
-
-            for input_file in input_matches:
-                # Handle relative paths and add .tex extension if missing
+        queue = [main_file_path]
+        while queue and len(files_to_process) < 200:
+            current = queue.pop(0)
+            try:
+                with open(current, 'r', encoding='utf-8', errors='replace') as f:
+                    content = re.sub(r'(?m)(?<!\\)%.*$', '', f.read())
+            except OSError as e:
+                if current == main_file_path:
+                    print(f"Warning: Error scanning for \\input{{}} files: {e}")
+                continue
+            for input_file in re.findall(r'\\(?:input|include)\{([^}]+)\}', content):
+                input_file = input_file.strip()
                 if not input_file.endswith('.tex'):
                     input_file += '.tex'
-
-                if not os.path.isabs(input_file):
-                    input_file_path = os.path.join(main_dir, input_file)
-                else:
-                    input_file_path = input_file
-
+                input_file_path = input_file if os.path.isabs(input_file) else os.path.join(main_dir, input_file)
                 if input_file_path not in files_to_process:
                     files_to_process.append(input_file_path)
-
-        except Exception as e:
-            print(f"Warning: Error scanning for \\input{{}} files: {e}")
-
+                    queue.append(input_file_path)
         return files_to_process
 
     def _search_citation_with_retry(self, description: str, max_attempts: int = 5) -> Optional[Dict[str, Any]]:
@@ -609,6 +1015,10 @@ class LaTeXCompilerTool(Tool):
             else:
                 author_str = str(authors) if authors else 'Unknown'
 
+            # titles and names as LaTeX can print them ("&" and "%" are commands there)
+            from ...paper_workspace import bib_value
+            title, author_str, venue = bib_value(title), bib_value(author_str), bib_value(venue)
+
             # Create BibTeX entry
             bib_entry = f"""
 @{entry_type}{{{key},
@@ -730,7 +1140,9 @@ class LaTeXCompilerTool(Tool):
             # Set environment to include PATH and other needed variables
             env = os.environ.copy()
             pdflatex_dir = os.path.dirname(pdflatex_path)
-            env['PATH'] = f"{pdflatex_dir}:{env.get('PATH', '')}"
+            env['PATH'] = f"{pdflatex_dir}{os.pathsep}{env.get('PATH', '')}"
+            # pdflatex breaks log lines at 79 characters, in the middle of a label name if need be
+            env.setdefault('max_print_line', '1000')
 
             # Check if document uses bibliography
             needs_bibtex = self._document_uses_bibliography(latex_file_path)
@@ -739,12 +1151,20 @@ class LaTeXCompilerTool(Tool):
                 log.append("WARNING: Document uses bibliography but bibtex not found")
                 needs_bibtex = False  # Continue without bibtex if not available
 
+            # Every compilation starts from the sources alone. The first pass reads what an earlier run left
+            # behind: a .bbl with the title that stopped that run stops this one too, before BibTeX can write
+            # a new one, however references.bib was corrected in between; an .aux or .out cut short by a run
+            # that was killed does the same. The passes below write all of them again.
+            self._remove_auxiliary_files(tex_dir, tex_basename, bibliography=needs_bibtex)
+
             # STEP 1: First pdflatex pass (creates .aux file)
             log.append(f"Step 1: Running first pdflatex pass on {tex_filename}")
             result1 = subprocess.run(
                 [pdflatex_path, '-interaction=nonstopmode', tex_filename],
                 capture_output=True,
                 text=True,
+                encoding='utf-8',
+                errors='replace',
                 timeout=120,
                 env=env
             )
@@ -771,6 +1191,8 @@ class LaTeXCompilerTool(Tool):
                     [bibtex_path, tex_basename],
                     capture_output=True,
                     text=True,
+                    encoding='utf-8',
+                    errors='replace',
                     timeout=60,
                     env=env
                 )
@@ -790,6 +1212,8 @@ class LaTeXCompilerTool(Tool):
                     [pdflatex_path, '-interaction=nonstopmode', tex_filename],
                     capture_output=True,
                     text=True,
+                    encoding='utf-8',
+                    errors='replace',
                     timeout=120,
                     env=env
                 )
@@ -815,6 +1239,8 @@ class LaTeXCompilerTool(Tool):
                     [pdflatex_path, '-interaction=nonstopmode', tex_filename],
                     capture_output=True,
                     text=True,
+                    encoding='utf-8',
+                    errors='replace',
                     timeout=120,
                     env=env
                 )
@@ -834,7 +1260,30 @@ class LaTeXCompilerTool(Tool):
                         "raw_latex_log": "\n\n".join(raw_latex_output)
                     }
             else:
-                log.append("No bibliography detected, skipping bibtex and additional passes")
+                # Without a second pass every \ref prints as "??": the first pass only writes the labels down.
+                log.append("No bibliography detected: skipping bibtex, running a second pdflatex pass for cross-references")
+                result2 = subprocess.run(
+                    [pdflatex_path, '-interaction=nonstopmode', tex_filename],
+                    capture_output=True,
+                    text=True,
+                    encoding='utf-8',
+                    errors='replace',
+                    timeout=120,
+                    env=env
+                )
+                if result2.returncode != 0:
+                    log.append(f"Second pdflatex pass failed with return code {result2.returncode}")
+                    errors.extend(self._parse_latex_errors(result2.stdout))
+                    errors.extend(self._parse_latex_errors(result2.stderr))
+                    raw_latex_output.append(f"=== Second pdflatex pass stdout ===\n{result2.stdout}")
+                    raw_latex_output.append(f"=== Second pdflatex pass stderr ===\n{result2.stderr}")
+                    return {
+                        "success": False,
+                        "pdf_path": None,
+                        "errors": errors,
+                        "log": log,
+                        "raw_latex_log": "\n\n".join(raw_latex_output)
+                    }
 
             # Check if PDF was created
             if os.path.exists(pdf_path):
@@ -876,6 +1325,17 @@ class LaTeXCompilerTool(Tool):
         finally:
             os.chdir(original_dir)
     
+    _AUXILIARY_SUFFIXES = (".aux", ".out", ".toc", ".lof", ".lot")
+
+    def _remove_auxiliary_files(self, tex_dir: str, tex_basename: str, bibliography: bool) -> None:
+        """Remove the files pdflatex and BibTeX wrote for this document in an earlier run. The .bbl goes only
+        when BibTeX will run and write it again."""
+        for suffix in self._AUXILIARY_SUFFIXES + ((".bbl",) if bibliography else ()):
+            try:
+                os.remove(os.path.join(tex_dir, tex_basename + suffix))
+            except OSError:
+                pass
+
     def _parse_latex_errors(self, output: str) -> List[str]:
         """Parse LaTeX compiler output for errors."""
         errors = []

@@ -958,3 +958,321 @@ Seen, not changed: Semantic Scholar refused every request, so the bibliography c
 topics the agent chooses ("SGD optimizer", "data augmentation") bring unrelated papers; the runner's figure
 script was rejected twice for typed-in numbers before the fallback copied the experiment's own plot (as in
 run 13); one experiment GPU was in use by another process.
+
+### Sixteenth run (2026-12-23 14:10, same task; a compiled paper was refused for one "??", and the run would have ended without a review)
+
+Run `freephdlabor_20261223_141059` on commit 6fcb892; the log ends in step 16 of the write-up. Until then:
+ideation 11 min, experimentation 94 min (the tool call 88 min, all 8 runs trained), resource preparation
+10 min with 24 bibliography entries, and the paper compiled at the first attempt of the write-up. For the
+first time every stage up to the write-up's closing check worked at its first attempt.
+
+Means of the selected attempt, which the paper's table uses (accuracy / ECE): epsilon 0.0 0.5596 / 0.0426,
+0.05 0.5534 / 0.0556, 0.1 0.5673 / 0.0395, 0.2 0.5727 / 0.0697. A repetition with other seeds printed ECE
+0.0504 / 0.0284 / 0.0389 / 0.0600, so the order of the ECE values is not stable between repetitions, and the
+accuracies differ by less than the seeds do.
+
+What went wrong:
+
+1. One `\ref` in the paper had no label and printed as "??". The section writer was shown five plots and told
+   it may refer to any of them; code put four into the paper (`MAX_FIGURES = 4`). pdflatex reports such a
+   reference in `final_paper.log` and still succeeds, and nothing read that log or compared `\ref` with
+   `\label`.
+2. The closing check of the write-up found the mark by asking the vision model about every figure of the PDF:
+   457 s and 541 s per check, after the agent's own call of the same tool (304 s, 20,000 characters into its
+   context). It refused the paper twice with "Missing citation references detected (a citation or reference is
+   printed as '?' in the PDF)": no page, no name, and the word "citation" for what was a figure reference. The
+   agent looked for a citation.
+3. After two refusals the next answer is accepted and reported as "A PDF EXISTS BUT DID NOT PASS THE QUALITY
+   CHECKS", and the manager's rules of that commit treat that as a failed write-up: the project ends without
+   review and proofreading. (Read from the code; the log ends before that point.)
+4. The review and proofreading stages have never run on the node. Read now for the first time: their
+   instructions made a vision-model pass over the whole PDF mandatory; nothing saved a review or read its
+   score; nothing protected the compiled paper from an edit that does not compile; and the manager's inherited
+   instructions demanded another round through write-up, experiment or idea for every review score below 6
+   ("NEVER terminate with ReviewerAgent score < 6"), which a small experiment with a mixed result cannot reach.
+5. The idea contradicted the settings the user had fixed (a three-layer CNN, other smoothing values, 100
+   epochs with early stopping). The ideation agent passed `GenerateIdeaTool` the topic only. The experiment
+   used the user's smoothing values and seeds and the idea's network.
+6. The abstract says label smoothing "consistently reduces ECE ... with mean ECE decreasing from 0.0426 to
+   0.0395 and 0.0697". Every number is in the experiment's output, so the number check passed.
+7. `--resume` (the panel's Resume button) started fresh agents with the task "analyze the existing files":
+   nothing told the manager which stage the earlier run had reached.
+
+Looked up before changing anything (the user asked for alternatives): AI-Scientist's `perform_writeup.py` runs
+the sections in a fixed order in code, checks cite keys, `\includegraphics` files and duplicate labels itself,
+gives the model a bounded number of correction rounds and has a compile step that cannot raise; its
+`perform_review.py` extracts the paper's text with PyMuPDF and gives it to the reviewer with a review form of
+numbered scores. Denario's paper graph has a fixed order of nodes and a `fix_latex` node that tries three
+times and then goes on. Anthropic's "Building effective agents" recommends a workflow with programmatic gates
+where the steps are known beforehand. Taken from these: the order is checked by code where a stage ends,
+attempts are bounded and the run goes on with what exists, a cosmetic defect never stops the pipeline, and the
+last version that compiled is kept. Not built: replacing the manager agent by a fixed pipeline in code (see
+the end of this entry).
+
+Changes:
+
+- References (`paper_workspace.py`, `latex_compiler_tool.py`). Before compiling, every `\ref` is compared with
+  the labels of the document and every citation key with the bibliography: a spelling difference is corrected,
+  anything else is replaced by words ("the figure") or removed, and the fix is listed in `fixes_applied`. After
+  a successful compile the tool reads `final_paper.log`; what pdflatex still calls undefined (for example a key
+  whose entry BibTeX rejected) is removed by name and the paper compiled once more; if that repair does not
+  compile it is undone. What is left is returned as `undefined_references` / `undefined_citations`. A document
+  without a bibliography gets a second pdflatex pass (with one pass every `\ref` printed as "??").
+- Figures (`latex_generator_tool.py`). The writer is shown exactly the figures code inserts (up to six), each
+  with its label, and is told not to write figure environments; figures a model writes anyway are removed.
+- Direction claims. "falls from A to B and C" is compared with its own numbers when a section is written (one
+  rewrite, then reported in the tool's result) and again on the finished paper.
+- Write-up closing check (`writeup_agent.py`). No vision model: the check opens the PDF with PyMuPDF (under a
+  second) and looks for "??" and "[?]" in its text. Such marks, unsupported numbers and contradicted claims
+  are listed in the PAPER STATUS block with page and surrounding words and never refuse a paper that compiled.
+  New verdict "PAPER COMPILED, WITH THE DEFECTS LISTED ABOVE ... call reviewer_agent next". The vision-model
+  tool is no longer among this agent's tools.
+- The last version that compiled is kept in `paper_workspace/.last_compiled/` (sources, PDF, log) after every
+  successful compile and put back by code when an agent ends with a paper that no longer compiles. `list_dir`
+  and `search_keyword` do not show hidden entries, so an agent does not find, and edit, the copy.
+- Reviewer (`reviewer_agent.py`, instructions rewritten). The task carries the paper's text read from the PDF,
+  what the experiment printed, the user's request and the defects code found. Read-only tools. The final
+  answer must be the review (form: Summary, Strengths, Weaknesses, Questions, Limitations, Ethical concerns,
+  Soundness, Presentation, Contribution, Overall 1-10, Confidence, Decision); a note about a review is refused
+  twice at most. The wrapper smolagents puts around a delegated task asks every agent for a three-part
+  report; the reviewer's wrapper asks for the review instead. Code saves it to
+  `reviewer_agent/review_report.md` and appends a REVIEW STATUS block with the score and the next step.
+- Proofreading (`proofreading_agent.py`, instructions rewritten). Code keeps the paper before the first edit,
+  repairs "??"/"[?]" marks itself by compiling once, lists the files in reading order, compiles after the last
+  edit if the agent did not, puts the paper back as it was if the edited one does not compile or if a file
+  lost a fifth of its words or more, and writes `proofreading_agent/proofreading_report.md` with a
+  PROOFREADING STATUS block.
+- Manager. Rules 12-14 and a short pipeline table replace the inherited instructions (250 lines): every
+  verdict with a compiled paper leads to the reviewer; each stage once; the review score is a result, not a
+  gate. A final answer given while a stage's input is on disk and that stage was never called is refused by
+  code with the call to make (`run_state.unfinished_stage`, at most two refusals per stage).
+- Resume (`run_state.py`, launcher). The task of a resumed run starts with a WORKSPACE STATE block read from
+  disk (idea, experiment, bibliography, paper, review, proofreading, NEXT STAGE), followed by the user's
+  instruction and the original request. A run that stopped after the write-up continues at the reviewer.
+- Idea tools. `GenerateIdeaTool` and `RefineIdeaTool` read the user's recorded request themselves and add it
+  to their prompt as fixed settings.
+- The launcher's default workspace path is absolute (the panel always passed an absolute one).
+
+Second part: the stages after the write-up, run with a real model, and two readers of the diff.
+
+The review and proofreading stages had never run anywhere, so before the next node run they were run on the
+laptop: a workspace in the state run 16 stopped in (experiment, bibliography, a compiled paper with one "??"
+and the contradicted abstract), continued the way the Resume button does, with qwen3:4b-instruct on CPU and a
+stand-in for pdflatex (none is installed there). The manager called `reviewer_agent` in its first step, as the
+WORKSPACE STATE block said. Then:
+
+1. The reviewer opened `final_paper.pdf` with `see_file`: UnicodeDecodeError, and a step of 14 minutes lost.
+2. Its next model call ended with "litellm.Timeout: Connection timed out after 1800.0 seconds" (the laptop had
+   gone to sleep). smolagents ends an agent's whole run on a failed model call, and for a managed agent the
+   exception goes on to the manager as a failed line of code: no report, no status block, nothing saved.
+3. The stage counted as called, so the manager's next final answer was refused for proofreading only, and
+   after proofreading the project ended, accepted, without a review. The state on disk then said
+   "NEXT STAGE: none".
+4. Proofreading itself worked: code had repaired the "??" before the agent started, and the PROOFREADING
+   STATUS block was right and listed the contradicted claim. The small model made no edit.
+
+On the node one failed model call (the server restarting, a card taken by another process) would have ended a
+run in the same way, at any stage.
+
+A second reader, an agent that had no part in writing the changes, was given the diff and asked for defects.
+Eleven were confirmed and fixed; they are in the list below. It found nothing in the refusal counters (all
+bounded), the regular expressions (no slow case), the compiler's error paths or the Linux/Windows differences.
+
+Changes of the second part:
+
+- A stage that stops with an error (`base_research_agent.py`). The error is caught where the manager calls the
+  agent. The manager gets a report that starts "NOT FINISHED: <agent> stopped with an error before it gave an
+  answer", the error text, and the stage's status block, written by code from the files as after any other
+  call. What the report tells the manager to do is read from the files: an output of the stage is on disk (go
+  on to the next stage); none is and this was the first call (call it once more); it was the second (go on
+  with the next stage if its input exists, and name the error in the final answer). An error in one of the
+  code hooks around a call is reported and no longer costs the agent's work.
+- Which stages are open (`run_state.unfinished_stage`, `manager_agent.open_stage`). A stage has had its
+  chance when its agent ran and gave an answer, or ran twice. A call that code refused before the agent
+  started ("NOT STARTED": the input did not exist yet) is none, so a reviewer that was called too early is
+  asked for again once the paper exists. The check on the manager's final answer asks for a stage that
+  stopped with an error and says that this is why. A missing review is the next stage even when a
+  proofreading report exists, and the PROOFREADING STATUS block names it.
+- Model calls (`llm_logger.py`). A connection error or a 5xx answer of the model server is repeated after
+  20 s and after 90 s, a timeout once; a prompt that is too long is not repeated. Each repetition is logged
+  with the status "transient_retry".
+- Open stages are finished by code (`manager_agent.finish_pipeline_by_code`, called by the launcher). The
+  manager's final answer was checked against the files; a run that ends without one (all steps used, the loop
+  guard, an error in the manager's own model call) was not. After the manager's run the launcher calls the
+  agent of the stage whose input is on disk and that has not had its chance, and repeats this until none is
+  open: an experiment with results gets its bibliography and paper, a compiled paper its review and
+  proofreading. A stage the manager never called and ended the project without, after two refusals, is not
+  run by code either. Starting an idea or an experiment is never decided by code.
+- `see_file` returns the text of a PDF (read with PyMuPDF, 40,000 characters at most), names other binary
+  files instead of failing, and reads text in any encoding.
+- `replace_text(filename, old_text, new_text)`, a new file tool, replaces one exact piece of text that must
+  occur once in the file. The proofreader has it in place of `modify_file`, which takes line numbers that
+  `see_file` does not show (a miscounted range overwrites the neighbouring paragraph). For LaTeX files
+  `replace_text`, `modify_file` and `create_file_with_content` put back the backslashes Python takes out of a
+  string that was not written as a raw string: "\ref" arrives as a carriage return and "ef", "\begin" as a
+  backspace and "egin".
+- Scores. "Overall: 4." and a heading with the number alone on the next line are read (a full stop after the
+  number made the review count as "no overall score"); a number that begins a sentence is not.
+- Direction claims. Only "<direction word> ... from A to B" with at most six words in between, and no other
+  subject among them, is read as a claim about A and B. "ECE decreases as the smoothing value goes from 0.0
+  to 0.2" was reported as contradicted before, and the section written again for it.
+- The paper on disk. A PDF counts as the compiled paper only next to its source (a copy in the workspace root
+  hid a failed compilation from the code that puts the last good version back); `.last_compiled/` is written
+  for `final_paper.tex` only; before proofreading the kept version is replaced only when it is not the PDF on
+  disk (sources edited after the last compilation were being kept as "the version that compiled").
+- References and citations. Labels are collected from files included at any depth. When pdflatex calls every
+  citation undefined (BibTeX produced nothing) the citations stay and the result says so; before, all of them
+  were removed from the text. "Table~\ref{results}" is no longer pointed at a section of that name. A citation
+  that is the subject of its sentence leaves "Earlier work" behind when its key has no entry. `\citetext`,
+  macro definitions with `#1` and an empty `\ref{}` are left alone or handled.
+- Documents. The resume paragraph of `docs/NODE_RUNBOOK.md` and the review and proofreading parts of
+  `docs/ARCHITECTURE.md` describe these stages as they are now.
+
+Third part: another reader, and the bibliography.
+
+Another agent was given the code as it stood after those fixes and asked to break it with cases of its own.
+Seven defects were confirmed by running its cases, and are fixed:
+
+1. A call written another way. `reviewer_agent(task=..., pdf_path=...)`, or `additional_args` given as a
+   string, raised an exception inside smolagents before the agent's first step. That counted as a failed run,
+   and two such calls closed the stage: no review, and the reviewer's model was never called. The call is now
+   put into the form the agent takes: an unknown keyword and an `additional_args` that is not a dictionary
+   become entries of `additional_args` (the agent sees them); `max_steps`, `stream`, `reset`, `images` and
+   `return_full_result` are dropped.
+2. Refusals that outlived a failed call. Refused final answers were counted per agent. Two refusals, then a
+   call of the reviewer that stopped with an error, then one more final answer: accepted as "ended on
+   purpose", and code left review and proofreading out. They are counted per attempt now, and code leaves a
+   stage out only when the manager never called it.
+3. Figures in comments. `strip_figures` read `% \begin{figure}` as a figure: the paragraph after a
+   commented-out figure became a comment, and a comment that named the command cut the section from there to
+   the next `\end{figure}`. Comments are left out of the search; the command in running text no longer cuts
+   what follows it.
+4. Compiling a part of the paper. The repairs of references and citations ran for any file: compiling
+   `results.tex`, or a test file that includes it, replaced every correct reference to another section by
+   words, in the real file, and the write-up status then read "NO COMPILED PAPER" with the PDF on disk. The
+   repairs, the kept copy and the status now look at `final_paper.tex` only, and the result for another file
+   says so (`this_file_is_not_the_paper`).
+5. One `\cite` in a comment made "BibTeX produced nothing" count as "one citation resolved", and every
+   citation of the paper was removed from its text. Citations in comments are not counted.
+6. The proofreading status after one correction that compiled and a later one that did not said that no
+   correction is in the paper. The first one was. The status names the files whose corrections are kept.
+7. A second call of a stage that fails after the first succeeded gave "the output of this stage exists" next
+   to "Review: NOT written ... could not be reviewed". The report says that the earlier review is kept.
+
+From the same reader's list of cases it could not run without pdflatex, closed all the same:
+
+- Bibliography (`paper_workspace.bib_value`, `sanitize_bibliography`). The entries are written from what
+  arXiv and Semantic Scholar return, where a title is plain text. BibTeX copies "&", "%", "#" and "_" into
+  `final_paper.bbl`, and pdflatex stops there in its second pass, on a line of a file no agent wrote. The
+  values are escaped where an entry is written (`citation_search_tool`, the compiler's own entries) and, for
+  entries already in the file, before every compilation of the paper: text fields that stand on one line
+  only; maths, `\url{...}`, and what has a backslash already stay; a field joined with "#" and the url, doi
+  and eprint fields are not touched. When pdflatex stops inside the `.bbl` file the tool's advice names
+  `references.bib` instead of "the section file".
+- A character pdflatex cannot print. The table of replacements holds the common ones (Greek letters, dashes,
+  quotes); metadata from publishers has others (U+2010 for a hyphen, U+2212 for a minus). pdflatex names the
+  code point ("Unicode character ... (U+2010) not set up for use with LaTeX"), so after such a failure
+  exactly that character is replaced in the document's files and its .bib files by what says the same (a
+  symbol by its LaTeX command, a letter with an accent pdflatex cannot set by the letter, a dash by "-", a
+  ligature by its letters; a zero-width character is removed) and the paper is compiled again, within the
+  tool's three repair rounds. A character with no such form stays, and the error with it (fourth part).
+- Every compilation starts from the sources alone (`_remove_auxiliary_files`): the `.aux`, `.out`, `.toc`
+  files of the earlier run are removed first, and the `.bbl` when BibTeX will write it again. The first
+  pdflatex pass reads the old `.bbl`: after an error inside it, a corrected `references.bib` could not take
+  effect, because pdflatex stopped at the same place before BibTeX ran, at every later attempt. Found while
+  following the path of the two repairs above; without this they would have changed the file and failed
+  again.
+- The write-up agent has `replace_text` (it had `modify_file` only, and the advice for an error in the
+  bibliography named a tool it did not have); its instructions and the section writer's advice name it. The
+  saved review and the proofreading report are written with LaTeX backslashes restored: the review of the
+  rehearsal had a carriage return and "ef{" where the reviewer had typed `\ref{`.
+- Citations and references. A key that differs from a known one only in case is corrected when a section is
+  written (it was removed there and corrected only at compile time); a removed citation leaves no "()" or
+  "(; b)" behind; "Subsection~\ref{...}" is read like "Section"; no capital letter after "cf."; `\neq`,
+  `\not`, `\to` and `\tanh` keep their backslash when written through a Python string (the first three
+  inside a formula only, fourth part).
+
+Fourth part: a third reader, of the changes of the third part.
+
+Four defects, each reproduced with its cases and fixed:
+
+1. Every error of the first pdflatex pass was reported as an error of `references.bib`. The check looked for
+   ".bbl" in pdflatex's output, and the first pass prints "No file final_paper.bbl." when there is no
+   bibliography yet, which is every compilation since the auxiliary files are removed first. A list left
+   open in a section sent the agent to the bibliography. The check now needs the line that opens the file
+   ("(./final_paper.bbl"), joins the lines pdflatex breaks after 79 characters, and does not count a ")" in
+   the text shown with an "Underfull" report.
+2. Text after a real line break or tab was made a command. A table row beginning with "mid" became `\nmid`
+   (the row lost its line break: "Missing $ inserted"), a line beginning with "eq 3" became `\neq 3`, a tab
+   before "able to" became `\table to`. Writing the same content again did the same, and the saved reports
+   go through this function too. `nmid`, `nleq`, `ngeq`, `table` and `tabular` are out of the lists; `\neq`,
+   `\not`, `\notin`, `\to` and `\top` are restored only inside a formula ("$", "$$", `\(`, `\[`, the equation
+   environments); `\text` and `\tag` only before "{".
+3. A character with no plain form was taken out without a word: "p ≪ 0.05" became "p 0.05" and "Nguyễn"
+   became "Nguyn", and the paper compiled. Now a symbol is written as its command (`\ensuremath{\ll}`; about
+   ninety operators, arrows and set letters), a letter keeps its base letter ("Nguyen"), and a character
+   that has neither (a letter of another script, an emoji) is left where it is: the compilation fails with
+   pdflatex's own error, and the advice names the character and says to replace it with `replace_text`.
+4. `strip_figures` took the rest of a section with a figure whose end it did not see: `\end {figure}` with a
+   space, an end behind the "%" of the figure's own caption or in a comment, a figure without an end
+   followed later by a complete one (the paragraphs between them went). A figure without an end that LaTeX
+   would read now ends at that end or at the end of its paragraph, one figure does not reach over the
+   beginning of another, and a table set in a figure environment stays, as a table.
+
+The same reader checked and found sound: the bibliography escaping (both .bib files of the repository come
+out unchanged), the repairs of references and citations on a paper that needs none, the removal of the
+auxiliary files, the normalised calls, `replace_text`, and the code that ends the run.
+
+Not done: a general rule for other characters outside ASCII (only what pdflatex reports is replaced, and of
+that only what has a form that says the same); `\nu`, `\ni`, `\ne`, `\neg`, `\tan`, `\nmid`, `\nleq`, `\ngeq`
+in the backslash repair (what is left of them after Python reads the string is a likely start of an ordinary
+line), and a short command of formulas written outside a formula.
+
+Choices that can be reversed: the vision model is no longer used by the write-up, reviewer and proofreading
+agents (it remains in the experiment runner and the ideation agent); the reviewer cannot write files; a low
+review score does not start a revision round; the proofreader edits with `replace_text` only; a failed model
+call is repeated, which with the node's limit of 1800 s per call can hold a hung timeout for an hour before
+the stage reports it; a stage that stopped with an error gets one more call; code runs the open stages after
+the manager's run; the values of bibliography entries are escaped by code; references and citations are
+repaired only when `final_paper.tex` is compiled; a call of an agent with other arguments than `task` and
+`additional_args` is accepted; every compilation starts without the auxiliary files of the one before; a
+character pdflatex reports as unprintable is replaced by code where a form says the same; the write-up agent
+has `replace_text`.
+
+Tests: `tests/test_sixteenth_run_fixes.py` (199 tests), six older tests rewritten for the new closing check
+and verdict. Whole suite: 491 passed, 4 skipped (three need pdflatex, one needs symbolic links). Two of the
+new tests compile with the real pdflatex and BibTeX and are skipped on the laptop (no LaTeX there); they run
+on the node, for the first time. Not run anywhere yet: the bibliography escaping and the two repairs that read
+pdflatex's output (the `.bbl` advice, the unprintable character) against a real pdflatex; they are written
+from the format of its messages and tested with those messages as text.
+
+Run with a real model, after the second part (qwen3:4b-instruct on the laptop's CPU, the same workspace state,
+a stand-in for pdflatex; 119 minutes): the stages after the write-up finished for the first time anywhere. The
+manager called `reviewer_agent` in its first step. The reviewer gave its review together with a `see_file`
+call twice and was refused each time by the rule that an answer stands alone in its code block; the third
+answer was the review, saved by code (1,843 characters, overall 4 of 10). The manager called
+`proofreading_agent`. Code had replaced the reference without a label before the agent started; the agent
+changed one sentence, the claim in the abstract that its own numbers contradicted, with `replace_text`, and
+compiled. The PROOFREADING STATUS block read: files corrected abstract.tex, compilation succeeded, no defect
+left. The manager's next answer was the final one and was accepted; code had no stage left to run, and the
+state on disk named no next stage. Seen in this run: the proofreader changed a claim, which its instructions
+forbid, because the manager's task asked for it (the new sentence agrees with the table); one answer of the
+proofreader came without a code block and cost a step; and the saved review had a carriage return and "ef{"
+where the reviewer had typed "\ref{" in a Python string, so the two reports are now saved with the same repair
+as the LaTeX files. This run used the code as it stood before the third and fourth parts.
+
+Seen, not changed: Semantic Scholar was rate-limited for every request; generic search topics bring unrelated
+papers; one attempt ran out of GPU memory with 0.2 of 32 GB free on its card (another process, or the
+script's own evaluation of the whole test set in one batch; the log does not say which); the experimentation
+agent spent four steps before calling the tool; the "Effect Direction Analysis" the script printed does not
+match its own table.
+
+The alternative, and how much of it was built: a fixed pipeline in code (the six stages called one after the
+other by a loop, as AI-Scientist and Denario do), with the manager model removed. It would make the order
+certain and save the manager's model calls. Against removing the manager now: in sixteen runs the order was
+never what failed, every failure was inside a stage or at a stage's closing check, and the manager is what
+handles a failed stage (one more call, or an honest report). Built instead: for the stages after the
+experiment the order is enforced by code at the two places a run can end. The manager's final answer is
+refused while a stage is open, and when its run ends without an accepted answer the open stages are run by
+code (`finish_pipeline_by_code`). If a run still ends early or loops at the manager, removing the manager for
+the stages after the experiment is the next step, and that function is already the loop.

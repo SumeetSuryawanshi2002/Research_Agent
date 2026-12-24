@@ -36,6 +36,9 @@ class ManagerAgent(BaseResearchAgent):
     - Manages workspace coordination between agents
     """
 
+    # How often a final answer is refused for the same unfinished stage before it is accepted as it is.
+    MAX_PIPELINE_REFUSALS = 2
+
     def __init__(
         self, model, interpreter, workspace_dir=None, managed_agents=None, **kwargs
     ):
@@ -167,6 +170,43 @@ Its report ends with a "PAPER WORKSPACE STATUS" block read from disk. If no expe
             tools=tools, managed_agents=self.managed_agents
         )
 
+        # The one decision that ends a run is checked by code. Sixteenth run and the runs before it: the stages
+        # worked, and the manager ended the project with stages left, each time on its reading of a report
+        # (a paper with a defect, a write-up that had not started). Whether a stage's input exists and whether
+        # the stage was called are facts; a final answer that leaves such a stage out is refused, with the call
+        # to make. Bounded, so that a stage that cannot run does not hold the run open. The refusals are counted
+        # per (stage, how often its agent has run): a final answer given again after the stage was called and
+        # stopped with an error is a new situation, not the third repetition of the old one.
+        self._pipeline_refusals = {}
+
+        def pipeline_is_finished(final_answer, memory, agent=None):
+            if not self.workspace_dir:
+                return True
+            try:
+                agents = self.managed_agents if isinstance(self.managed_agents, dict) else {}
+                stage = self.open_stage()
+            except Exception as e:  # noqa: BLE001 - a check that cannot run must not hold the answer back
+                print(f"⚠️  The pipeline check could not run ({e}); the final answer is accepted.")
+                return True
+            if stage is None or stage["agent"] not in agents:
+                return True
+            key = self._refusal_key(stage["agent"])
+            count = self._pipeline_refusals.get(key, 0) + 1
+            self._pipeline_refusals[key] = count
+            if count > self.MAX_PIPELINE_REFUSALS:
+                print(f"⚠️  Final answer accepted with a stage open ({stage['reason']}); "
+                      f"{self.MAX_PIPELINE_REFUSALS} refusals were given.")
+                return True
+            raise ValueError(
+                f"The project is not finished: {stage['reason']}. Your final answer was NOT accepted. Call the "
+                f"agent now, alone in a code block:\n\nreport = {stage['agent']}(task=\"{stage['task']}\")\n"
+                "print(report)\n\nThen go on as operating rule 13 says and give your final answer after the last "
+                "stage. Only if the user's request itself says to stop before this stage, call final_answer "
+                f"again and say so. (Refusal {count} of {self.MAX_PIPELINE_REFUSALS}.)"
+            )
+
+        kwargs["final_answer_checks"] = [pipeline_is_finished] + list(kwargs.get("final_answer_checks") or [])
+
         super().__init__(
             model=model,  # Pass original model, BaseResearchAgent will handle logging
             agent_name="manager_agent",
@@ -184,3 +224,73 @@ Its report ends with a "PAPER WORKSPACE STATUS" block read from disk. If no expe
     
         # Resume memory if possible
         self.resume_memory()
+
+    # ---- the end of the pipeline, as code sees it ----------------------------------------------------------------
+
+    def _refusal_key(self, name: str) -> tuple:
+        """(agent, number of times it has run): what the refusals of a final answer are counted by."""
+        agents = self.managed_agents if isinstance(self.managed_agents, dict) else {}
+        return name, getattr(agents.get(name), "runs", 0)
+
+    def open_stage(self, also_called=()):
+        """The stage that should still run before the project ends, or None (see run_state.unfinished_stage).
+
+        An agent has had its chance when it ran and answered, or ran as often as allowed after an error
+        (BaseResearchAgent.had_its_chance); a call that code refused before the agent started is none.
+        `also_called`: agents to count as called whatever they say.
+        """
+        from ..run_state import unfinished_stage
+        agents = self.managed_agents if isinstance(self.managed_agents, dict) else {}
+        called, stopped = set(also_called), {}
+        for name, worker in agents.items():
+            chance = getattr(worker, "had_its_chance", None)
+            if chance is None:                       # not one of this project's agents: called is called
+                chance = getattr(worker, "delegations", 0) > 0
+            if chance:
+                called.add(name)
+            elif getattr(worker, "failures", 0):
+                stopped[name] = getattr(worker, "last_error", None) or "an error"
+        return unfinished_stage(self.workspace_dir, called, stopped)
+
+    def finish_pipeline_by_code(self):
+        """Call, in code, the stages after the experiment that the manager's run left open.
+
+        Returns [(agent name, its report)], empty when nothing was open. The manager's final answer is checked
+        by `pipeline_is_finished`, but a run can end without a final answer that passed that check: the manager
+        used all its steps, the loop guard ended it, or one of its own model calls failed. The stages after
+        the experiment need no decision (their input is a file on disk), so code calls them in order, each as
+        often as the manager could have. A stage the manager left out on purpose is not run: it never called
+        the stage and gave its final answer again after every refusal, which is what it is told to do when the
+        user's request ends earlier. A stage it did call (and whose call stopped with an error, or was made
+        before the stage's input existed) was wanted, and is run.
+        """
+        ran = []
+        if not self.workspace_dir or not isinstance(self.managed_agents, dict):
+            return ran
+        counted = set()
+        for _ in range(2 * len(self.managed_agents) + 2):
+            try:
+                stage = self.open_stage(counted)
+            except Exception as e:  # noqa: BLE001
+                print(f"⚠️  The state of the pipeline could not be read ({e}); no stage is run by code.")
+                break
+            if stage is None or stage["agent"] not in self.managed_agents:
+                break
+            name = stage["agent"]
+            worker = self.managed_agents[name]
+            never_called = getattr(worker, "delegations", 0) == 0
+            if never_called and self._pipeline_refusals.get(self._refusal_key(name), 0) > self.MAX_PIPELINE_REFUSALS:
+                print(f"⏭️  {name} is left out: the manager never called it and ended the project without it "
+                      f"after {self.MAX_PIPELINE_REFUSALS} refusals.")
+                break
+            print(f"\n▶️  The manager's run ended and a stage is open: {stage['reason']}. Code calls {name} now.")
+            runs_before = getattr(worker, "runs", None)
+            try:
+                report = str(worker(task=stage["task"]))
+            except Exception as e:  # noqa: BLE001 - an agent that is not one of ours may raise
+                report = f"{name} could not be run by code: {type(e).__name__}: {e}"
+                counted.add(name)
+            if not hasattr(worker, "had_its_chance") or getattr(worker, "runs", None) == runs_before:
+                counted.add(name)        # it did not start (refused by its own check): a second call changes nothing
+            ran.append((name, report))
+        return ran

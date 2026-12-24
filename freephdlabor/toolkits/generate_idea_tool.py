@@ -22,16 +22,18 @@ class GenerateIdeaTool(Tool):
     }
     output_type = "string"
     
-    def __init__(self, model=None):
+    def __init__(self, model=None, working_dir: Optional[str] = None):
         """
         Initialize the tool with access to the LLM model.
         
         Args:
             model: The LLM model to use for generating ideas
+            working_dir: The workspace; the user's recorded request is read from it and added to the prompt
         """
         super().__init__()
         from .model_utils import get_raw_model
         self.model = get_raw_model(model)
+        self.working_dir = working_dir
     
     def forward(self, task_description: str = "", seed_ideas_json: str = "") -> str:
         """
@@ -55,6 +57,10 @@ class GenerateIdeaTool(Tool):
             # Create the formatted string of previous ideas
             prev_ideas_string = "\n\n".join([json.dumps(idea) for idea in seed_ideas])
             
+            # The agent's wording of the task may leave out what the user fixed: add the user's own text.
+            from ..user_task import fixed_settings_block
+            task_description = (task_description or "") + fixed_settings_block(self.working_dir, task_description)
+
             # Create the idea generation prompt
             prompt = f"""{task_description}
 

@@ -164,9 +164,12 @@ python scripts/smoke_search.py --no-pro
 ## 5. Resume the interrupted run
 
 A run does not survive a reboot, but its workspace under `results/` does. In the panel, open **Runs**, click the
-run that was in progress (it shows as `ended`), press **Resume**, and give the same task or a short instruction
-such as "continue from where you stopped". A new launcher starts on the same workspace and the agents reload their
-memory files.
+run that was in progress (it shows as `ended`), press **Resume**, and give a short instruction such as "finish the
+project". A new launcher starts on the same workspace. Its agents start with an empty memory, so the task they get
+begins with a WORKSPACE STATE block that code reads from the files (idea, experiment, bibliography, paper, review,
+proofreading) and that names the next stage. What exists is not run again: a run that stopped after the paper was
+compiled continues at the reviewer, one that stopped after the experiment continues at the bibliography and the
+paper.
 
 ## 6. Everyday screen commands
 

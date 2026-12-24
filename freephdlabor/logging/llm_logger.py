@@ -28,6 +28,26 @@ class LoggingLiteLLMModel:
     engineering improvements and multi-agent coordination debugging.
     """
     
+    # A model call that fails because the server did not answer (connection refused or reset, a timeout, an
+    # error while a model is being loaded) is repeated before the error is raised. smolagents ends the whole
+    # run of an agent when one of its model calls fails: with the real model, one timeout cost the review stage.
+    # Seconds to wait before the second and the third attempt; a timeout gets one more attempt only, because
+    # each attempt can take as long as the timeout itself.
+    TRANSIENT_RETRY_DELAYS = (20, 90)
+    TRANSIENT_ERRORS = ("APIConnectionError", "ServiceUnavailableError", "InternalServerError", "Timeout",
+                        "ConnectError", "ConnectionError", "RemoteProtocolError", "ReadError", "ReadTimeout")
+    TRANSIENT_TEXT = ("Connection refused", "Connection reset", "timed out", "Server disconnected",
+                      "unexpectedly stopped")
+
+    @classmethod
+    def is_transient(cls, error: BaseException) -> bool:
+        """True for an error of the connection or the server, which another attempt may not meet again."""
+        names = {klass.__name__ for klass in type(error).__mro__}
+        text = str(error)
+        if "ContextWindowExceeded" in text or "ContextWindowExceededError" in names:
+            return False          # the prompt is too long: the same call fails the same way
+        return bool(names & set(cls.TRANSIENT_ERRORS)) or any(mark in text for mark in cls.TRANSIENT_TEXT)
+
     def __init__(self, base_model, agent_context: Dict[str, str], log_file_path: str):
         """
         Initialize the logging wrapper.
@@ -76,6 +96,7 @@ class LoggingLiteLLMModel:
         max_retries = 5  # Balanced retry coverage without excessive delays
         base_delay = 9  # seconds, as suggested by Gemini API
         response = None
+        transient_retries = 0
         
         try:
             for attempt in range(max_retries + 1):
@@ -128,6 +149,25 @@ class LoggingLiteLLMModel:
                         self._write_log_entry(retry_entry)
                         
                         # Wait before retrying
+                        time.sleep(delay)
+                        continue
+                    elif (not is_quota_error and attempt < max_retries and self.is_transient(e) and transient_retries < (
+                            1 if ("Timeout" in type(e).__name__ or "timed out" in str(e))
+                            else len(self.TRANSIENT_RETRY_DELAYS))):
+                        delay = self.TRANSIENT_RETRY_DELAYS[transient_retries]
+                        transient_retries += 1
+                        short = " ".join(str(e).split())[:200]
+                        print(f"⚠️  Model call of {self.agent_context.get('agent_name', 'an agent')} failed "
+                              f"({type(e).__name__}: {short}); attempt {transient_retries + 1} follows in {delay} s")
+                        retry_entry = log_entry.copy()
+                        retry_entry["output"] = {
+                            "error": f"Server or connection error, retrying in {delay}s: {str(e)}",
+                            "duration_ms": duration_ms
+                        }
+                        retry_entry["status"] = "transient_retry"
+                        retry_entry["retry_attempt"] = attempt
+                        retry_entry["retry_delay_seconds"] = delay
+                        self._write_log_entry(retry_entry)
                         time.sleep(delay)
                         continue
                     else:
